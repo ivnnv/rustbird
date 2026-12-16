@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Rustbird web: IMAP in the browser</title>
+  <link rel="manifest" href="/.well-known/manifest.webmanifest">
+  <style>
+    body { font: 14px/1.4 -apple-system, system-ui, sans-serif; margin: 24px; max-width: 960px; }
+    form { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+    input { padding: 6px 8px; font: inherit; }
+    pre { background: #f4f4f4; padding: 12px; white-space: pre-wrap; }
+    table { border-collapse: collapse; width: 100%; }
+    td, th { text-align: left; padding: 4px 8px; border-bottom: 1px solid #ddd; vertical-align: top; }
+  </style>
+</head>
+<body>
+  <h1>Rustbird web: IMAP in the browser</h1>
+  <form>
+    <input name="host" value="imap.gmail.com" size="18" required>
+    <input name="user" placeholder="you@gmail.com" size="24" required autocomplete="off">
+    <input name="pass" type="password" placeholder="app password" size="20" required autocomplete="off">
+    <select name="transport">
+      <option value="wisp">Wisp relay (any browser)</option>
+      <option value="direct">Direct Socket (Chrome IWA)</option>
+    </select>
+    <button>List Inbox</button>
+  </form>
+  <pre id="log"></pre>
+  <table id="mail"></table>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

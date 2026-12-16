@@ -15,6 +15,8 @@
 
 mod calendar_view;
 mod compose;
+#[cfg(target_family = "wasm")]
+mod demo_store;
 mod html_view;
 mod remote_images;
 
@@ -40,13 +42,19 @@ use gpui_kit::component::{
     theme::{Theme, ThemeMode},
     ActiveTheme, Disableable, Icon, Sizable, TitleBar,
 };
-use rustbird_app::sync::{CalendarSync, SyncEvent, SyncOptions};
+use app::sync::{CalendarSync, SyncEvent, SyncOptions};
 use rustbird_calendar::{imip, CalendarEvent, CalendarStore, StoredCalendar};
 use rustbird_core::*;
+#[cfg(target_family = "wasm")]
+use demo_store::Store;
+#[cfg(not(target_family = "wasm"))]
+use rustbird_app as app;
+#[cfg(not(target_family = "wasm"))]
 use rustbird_store::Store;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
+#[cfg(not(target_family = "wasm"))]
 use std::thread;
 use std::time::Duration;
 
@@ -63,16 +71,35 @@ impl gpui::AssetSource for AppAssets {
         if path == "icons/icon.png" {
             return Ok(Some(std::borrow::Cow::Borrowed(APP_ICON)));
         }
-        gpui_kit::assets::AllAssets.load(path)
+        kit_assets().load(path)
     }
 
     fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
-        let mut paths = gpui_kit::assets::AllAssets.list(path)?;
+        let mut paths = kit_assets().list(path)?;
         if path.is_empty() || path == "icons" {
             paths.push(SharedString::from("icons/icon.png"));
         }
         Ok(paths)
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn kit_assets() -> gpui_kit::assets::AllAssets {
+    gpui_kit::assets::AllAssets
+}
+
+/// In the browser, GPUI Kit fetches icon SVGs from `<origin>/gui/assets/icons/`.
+#[cfg(target_family = "wasm")]
+fn kit_assets() -> &'static gpui_kit::assets::Assets {
+    static KIT: std::sync::OnceLock<gpui_kit::assets::Assets> = std::sync::OnceLock::new();
+    KIT.get_or_init(|| {
+        let get = |v: &js_sys::wasm_bindgen::JsValue, k: &str| js_sys::Reflect::get(v, &k.into()).ok();
+        let origin = get(&js_sys::global(), "location")
+            .and_then(|l| get(&l, "origin"))
+            .and_then(|o| o.as_string())
+            .unwrap_or_default();
+        gpui_kit::assets::Assets::new(format!("{origin}/gui"))
+    })
 }
 
 /// The application icon as a rounded square of `size_px` pixels.
@@ -198,7 +225,7 @@ struct StartupData {
 /// startup instead of starting only after the first window build.
 fn spawn_startup_load(store: Store, profile_dir: PathBuf, folder: String) -> Receiver<StartupData> {
     let (tx, rx) = channel();
-    thread::spawn(move || {
+    spawn_bg(move || {
         let metas = store.list_messages(&folder).unwrap_or_default();
         let sel_total = metas.len();
         let sel_unread = metas.iter().filter(|m| m.is_unread()).count();
@@ -319,11 +346,105 @@ fn sig_from_form(s: &str) -> Option<String> {
     }
 }
 
+/// `rustbird_app` with the store-taking calls bound to the in-memory demo store.
+#[cfg(target_family = "wasm")]
+mod app {
+    pub use ::rustbird_app::{accounts, AppError, AppResult};
+    const NO_NETWORK: &str = "Not available in the browser demo yet";
+
+    pub mod sync {
+        pub use ::rustbird_app::sync::*;
+        use super::{AppError, AppResult};
+        use rustbird_core::Account;
+
+        pub fn sync_accounts(
+            _store: &crate::Store,
+            _profile_dir: &std::path::Path,
+            _accounts: &[Account],
+            _opts: &SyncOptions,
+            _on_event: &mut dyn FnMut(&SyncEvent),
+        ) -> AppResult<SyncTotals> {
+            Err(AppError::Msg(super::NO_NETWORK.into()))
+        }
+    }
+
+    pub mod send {
+        pub use ::rustbird_app::send::*;
+        use super::{AppError, AppResult};
+        use rustbird_core::*;
+        use std::path::Path;
+
+        pub fn send_message(
+            _store: &crate::Store,
+            _profile_dir: &Path,
+            _account: &Account,
+            _msg: &ComposeMessage,
+            _raw: &[u8],
+        ) -> AppResult<Sent> {
+            Err(AppError::Msg(super::NO_NETWORK.into()))
+        }
+
+        pub fn save_draft(
+            store: &crate::Store,
+            _profile_dir: &Path,
+            _account: Option<&Account>,
+            raw: &[u8],
+        ) -> AppResult<String> {
+            Ok(store.add_message(FOLDER_DRAFTS, raw, Flags::DRAFT | Flags::SEEN))
+        }
+
+        pub fn queue_outbox(store: &crate::Store, raw: &[u8]) -> AppResult<String> {
+            Ok(store.add_message(FOLDER_OUTBOX, raw, Flags::SEEN))
+        }
+    }
+}
+
+/// Runs `f` on a worker thread; the browser build has none, so it runs inline.
+fn spawn_bg(f: impl FnOnce() + Send + 'static) {
+    #[cfg(not(target_family = "wasm"))]
+    thread::spawn(f);
+    #[cfg(target_family = "wasm")]
+    f();
+}
+
+/// Seconds since the Unix epoch (`std::time::SystemTime` panics in the browser).
+fn unix_now() -> i64 {
+    #[cfg(target_family = "wasm")]
+    use web_time::{SystemTime, UNIX_EPOCH};
+    #[cfg(not(target_family = "wasm"))]
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// File dialogs do not exist in the browser build: every pick is cancelled.
+#[cfg(target_family = "wasm")]
+mod rfd {
+    use std::path::PathBuf;
+    pub struct FileDialog;
+    impl FileDialog {
+        pub fn new() -> Self {
+            FileDialog
+        }
+        pub fn add_filter(self, _name: &str, _ext: &[&str]) -> Self {
+            self
+        }
+        pub fn set_file_name(self, _name: impl AsRef<str>) -> Self {
+            self
+        }
+        pub fn pick_file(self) -> Option<PathBuf> {
+            None
+        }
+        pub fn pick_files(self) -> Option<Vec<PathBuf>> {
+            None
+        }
+        pub fn save_file(self) -> Option<PathBuf> {
+            None
+        }
+    }
+}
+
 fn today_days() -> i64 {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let now = unix_now();
     let local_naive = rustbird_calendar::tz::local_tzid()
         .and_then(|z| rustbird_calendar::tz::utc_to_local(&z, now))
         .unwrap_or(now);
@@ -1124,7 +1245,7 @@ impl RustbirdApp {
         let (tx, rx) = channel();
         let dir = self.profile_dir.clone();
         let profile = self.profile.clone();
-        thread::spawn(move || rustbird_app::sync::watch_imap(&dir, &profile, tx));
+        spawn_bg(move || app::sync::watch_imap(&dir, &profile, tx));
         self.idle_rx = Some(rx);
     }
 
@@ -1297,7 +1418,7 @@ impl RustbirdApp {
         let store = self.store.clone();
         let (tx, rx) = channel();
         self.message_rx = Some(rx);
-        thread::spawn(move || {
+        spawn_bg(move || {
             let res = store.read_message(&folder, &id).map_err(|e| e.to_string());
             let _ = tx.send((folder, id, res));
         });
@@ -1476,7 +1597,7 @@ impl RustbirdApp {
             failed: 0,
         });
         let (tx, rx) = channel();
-        thread::spawn(move || {
+        spawn_bg(move || {
             let _ = tx.send(remote_images::fetch_all(urls));
         });
         cx.spawn(async move |this, cx| loop {
@@ -1845,14 +1966,14 @@ impl RustbirdApp {
         let dir = self.profile_dir.clone();
         let profile = self.profile.clone();
         let store = self.store.clone();
-        thread::spawn(move || {
+        spawn_bg(move || {
             let opts = SyncOptions {
                 calendar: CalendarSync::OAuthAccounts,
                 ..SyncOptions::default()
             };
             let mut parts: Vec<String> = Vec::new();
             let mut new_mail: Vec<(String, usize)> = Vec::new();
-            let result = rustbird_app::sync::sync_accounts(
+            let result = app::sync::sync_accounts(
                 &store,
                 &dir,
                 &profile.accounts,
@@ -1917,7 +2038,7 @@ impl RustbirdApp {
         };
         let raw = rustbird_mime::build_message(&msg);
         match action {
-            ComposeAction::Draft => match rustbird_app::send::save_draft(
+            ComposeAction::Draft => match app::send::save_draft(
                 &self.store,
                 &self.profile_dir,
                 Some(&account),
@@ -1934,7 +2055,7 @@ impl RustbirdApp {
                     }
                 }
             },
-            ComposeAction::Later => match rustbird_app::send::queue_outbox(&self.store, &raw) {
+            ComposeAction::Later => match app::send::queue_outbox(&self.store, &raw) {
                 Ok(_) => {
                     self.set_status("Queued in Outbox (Send Later)");
                     self.compose = None;
@@ -1960,8 +2081,8 @@ impl RustbirdApp {
                 let profile_dir = self.profile_dir.clone();
                 let reply_source = self.compose.as_ref().and_then(|c| c.reply_source.clone());
                 let (tx, rx) = channel::<PendingResult>();
-                thread::spawn(move || {
-                    let text = match rustbird_app::send::send_message(
+                spawn_bg(move || {
+                    let text = match app::send::send_message(
                         &store,
                         &profile_dir,
                         &account,
@@ -2236,11 +2357,11 @@ impl RustbirdApp {
         };
         let profile_dir = self.profile_dir.clone();
         let (tx, rx) = channel::<PendingResult>();
-        thread::spawn(move || {
+        spawn_bg(move || {
             let result = rustbird_proto::oauth::run_loopback_oauth(&client_id, &secret, |_url| {});
             let text = match result {
                 Ok(outcome) => {
-                    match rustbird_app::accounts::store_tokens(&profile_dir, &cfgs, &outcome) {
+                    match app::accounts::store_tokens(&profile_dir, &cfgs, &outcome) {
                         Ok(done) => format!("OK: Google sign-in complete ({})", done.join(", ")),
                         Err(e) => format!(
                             "ERR: Google sign-in succeeded but saving tokens failed: {}",
@@ -2270,14 +2391,14 @@ impl RustbirdApp {
             return;
         }
         let f = &self.account_form;
-        let setup = rustbird_app::accounts::GmailSetup {
+        let setup = app::accounts::GmailSetup {
             client_id: Some(f.oauth_client_id.clone()),
             client_secret_env: Some(f.oauth_secret_env.clone()),
             email_fallback: Some(f.email.clone()),
             name: Some(f.name.clone()),
             include_all_mail: false,
         };
-        let signin = match rustbird_app::accounts::prepare_gmail(&self.profile_dir, setup) {
+        let signin = match app::accounts::prepare_gmail(&self.profile_dir, setup) {
             Ok(s) => s,
             Err(e) => {
                 self.account_form.error = e.to_string();
@@ -2285,7 +2406,7 @@ impl RustbirdApp {
             }
         };
         let (tx, rx) = channel::<PendingResult>();
-        thread::spawn(move || {
+        spawn_bg(move || {
             let text = match signin.run(|_url| {}) {
                 Ok(acc) => format!(
                     "OK: Gmail account {} added — press Get Messages to sync",
@@ -2675,7 +2796,7 @@ impl RustbirdApp {
         let query = self.search.clone();
         let (tx, rx) = channel();
         self.search_rx = Some(rx);
-        thread::spawn(move || {
+        spawn_bg(move || {
             let q = SearchQuery::parse(&query);
             let metas = store.search_folder(&folder, &q).unwrap_or_default();
             let _ = tx.send((gen, metas));
@@ -3908,8 +4029,8 @@ impl RustbirdApp {
         let store = self.store.clone();
         let profile_dir = self.profile_dir.clone();
         let (tx, rx) = channel::<PendingResult>();
-        thread::spawn(move || {
-            let text = match rustbird_app::send::send_message(
+        spawn_bg(move || {
+            let text = match app::send::send_message(
                 &store, &profile_dir, &account, &c, &raw,
             ) {
                 Ok(sent) => format!("OK: Sent — {}", sent.server_reply),
@@ -5974,7 +6095,13 @@ fn main() {
     // No quit-mode override: GPUI's platform default applies (macOS keeps
     // the app running when the last window closes; elsewhere it quits).
     // macOS can therefore sit windowless, so reopen on Dock activation.
+    #[cfg(not(target_family = "wasm"))]
     let app = gpui_kit::application().with_assets(AppAssets);
+    #[cfg(target_family = "wasm")]
+    let app = {
+        gpui_kit::platform::web_init();
+        gpui_kit::platform::single_threaded_web().with_assets(AppAssets)
+    };
     // Start the folder/meta scan now — after platform construction
     // (whose AppKit first-touch the scan workers would contend with)
     // but before `run()` creates the window — so the data is ready
@@ -5992,12 +6119,31 @@ fn main() {
         }
     });
     app.run(|cx: &mut App| {
+        #[cfg(target_family = "wasm")]
+        cx.text_system()
+            .add_fonts(
+                [
+                    &include_bytes!("../assets/fonts/IBMPlexSans-Regular.ttf")[..],
+                    include_bytes!("../assets/fonts/IBMPlexSans-SemiBold.ttf"),
+                    include_bytes!("../assets/fonts/IBMPlexSans-Bold.ttf"),
+                    include_bytes!("../assets/fonts/IBMPlexSans-Italic.ttf"),
+                    include_bytes!("../assets/fonts/IBMPlexMono-Regular.ttf"),
+                ]
+                .map(std::borrow::Cow::Borrowed)
+                .to_vec(),
+            )
+            .ok();
         gpui_kit::init(cx);
         gpui_kit::component::theme::Theme::update(cx, |theme| {
             theme.primary = rgb(0x0060df).into();
             theme.button_primary = rgb(0x0060df).into();
             theme.button_primary_hover = rgb(0x0053c2).into();
             theme.button_primary_active = rgb(0x004bb0).into();
+            #[cfg(target_family = "wasm")]
+            {
+                theme.font_family = "IBM Plex Sans".into();
+                theme.mono_font_family = "IBM Plex Mono".into();
+            }
         });
         open_main_window(profile_dir, cx, Some(startup_rx));
         cx.activate(true);

@@ -10,6 +10,8 @@
 //! `application/octet-stream`, by magic bytes), with per-image and
 //! per-message size caps so a hostile message cannot exhaust memory.
 
+#![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
+
 use crate::html_view::InlineImages;
 use std::io::Read;
 use std::sync::{Arc, Mutex};
@@ -29,7 +31,17 @@ pub struct FetchResult {
     pub failed: usize,
 }
 
+/// The browser build has no blocking HTTP client: every image counts as failed.
+#[cfg(target_family = "wasm")]
+pub fn fetch_all(urls: Vec<String>) -> FetchResult {
+    FetchResult {
+        images: InlineImages::new(),
+        failed: urls.len(),
+    }
+}
+
 /// Download `urls` (absolute http(s)) with a few workers.
+#[cfg(not(target_family = "wasm"))]
 pub fn fetch_all(urls: Vec<String>) -> FetchResult {
     let client = match reqwest::blocking::Client::builder()
         .user_agent("Mozilla/5.0 (compatible; Rustbird)")
@@ -87,6 +99,7 @@ pub fn fetch_all(urls: Vec<String>) -> FetchResult {
         })
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn fetch_one(client: &reqwest::blocking::Client, url: &str) -> Option<(String, Vec<u8>)> {
     let resp = client.get(url).header("Accept", "image/*").send().ok()?;
     if !resp.status().is_success() || resp.content_length().is_some_and(|n| n > MAX_IMAGE_BYTES) {

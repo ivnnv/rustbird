@@ -1,0 +1,20 @@
+[package]
+name = "rustbird-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rustbird-proto = { path = "../rustbird-proto", default-features = false }
+serde_json.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+rustls-rustcrypto = "0.1.0-pre.0"
+rustls-pki-types = { version = "1", features = ["web"] }
+webpki-roots = "1"
+wasm-bindgen = "0.2.130"
+js-sys = "0.3"
+getrandom = { version = "0.4", features = ["wasm_js"] }

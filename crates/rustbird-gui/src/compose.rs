@@ -7,7 +7,7 @@
 //! testable without a display is here.
 
 use rustbird_core::*;
-use rustbird_store::Store;
+use crate::Store;
 use std::path::PathBuf;
 use std::sync::Arc;
 

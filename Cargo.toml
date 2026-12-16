@@ -10,6 +10,7 @@ members = [
     "crates/rustbird-gui",
     "crates/rustbird-mcp",
     "crates/rustbird-app",
+    "crates/rustbird-web",
 ]
 
 [workspace.package]

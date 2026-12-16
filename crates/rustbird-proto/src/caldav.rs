@@ -13,6 +13,8 @@
 //! incremental via sync-token). XML is matched by local-name only, so
 //! any prefix mapping (`D:`, `C:`, …) works.
 
+#[cfg(not(feature = "native"))]
+use crate::native_tls;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;

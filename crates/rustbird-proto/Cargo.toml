@@ -7,12 +7,20 @@ description.workspace = true
 
 [dependencies]
 rustbird-core = { path = "../rustbird-core" }
-native-tls.workspace = true
+native-tls = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
-rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
-rustls-native-certs = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+rustls-native-certs = { version = "0.8", optional = true }
+
+[features]
+default = ["native"]
+# Sockets, native TLS and the OAuth/CalDAV HTTP helpers: everything but WebAssembly.
+native = ["dep:native-tls", "dep:rustls-native-certs", "rustls/aws-lc-rs"]
 
 [dev-dependencies]
 rcgen = "0.13"
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+rustls-pki-types = { version = "1", features = ["web"] }

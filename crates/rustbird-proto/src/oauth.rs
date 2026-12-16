@@ -23,6 +23,8 @@ use crate::{ProtoError, ProtoResult};
 use rustbird_core::ServerConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+#[cfg(not(feature = "native"))]
+use crate::native_tls;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};

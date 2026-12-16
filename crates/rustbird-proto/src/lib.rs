@@ -24,6 +24,54 @@ use std::net::TcpStream;
 pub mod caldav;
 pub mod oauth;
 
+/// Stand-in for `native-tls` without the `native` feature: every handshake fails.
+#[cfg(not(feature = "native"))]
+mod native_tls {
+    use std::io;
+
+    #[derive(Debug)]
+    pub struct Error;
+    impl std::fmt::Display for Error {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("native TLS is not available in this build")
+        }
+    }
+    pub struct HandshakeError<S>(std::marker::PhantomData<S>);
+    impl<S> std::fmt::Display for HandshakeError<S> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            Error.fmt(f)
+        }
+    }
+    pub struct TlsConnector;
+    pub struct TlsStream<S>(S);
+    impl TlsConnector {
+        pub fn new() -> Result<Self, Error> {
+            Ok(TlsConnector)
+        }
+        pub fn connect<S>(&self, _domain: &str, _stream: S) -> Result<TlsStream<S>, Error> {
+            Err(Error)
+        }
+    }
+    impl<S> TlsStream<S> {
+        pub fn get_ref(&self) -> &S {
+            &self.0
+        }
+    }
+    impl<S: io::Read> io::Read for TlsStream<S> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+    impl<S: io::Write> io::Write for TlsStream<S> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.write(buf)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.0.flush()
+        }
+    }
+}
+
 use std::path::Path;
 
 #[derive(Debug)]
@@ -109,6 +157,7 @@ pub(crate) enum ProtoKind {
 
 /// Process-wide aws-lc-rs provider (constructed once; the deprecated
 /// process-default/`builder()` path is avoided entirely).
+#[cfg(feature = "native")]
 fn rustls_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
     static PROVIDER: std::sync::LazyLock<std::sync::Arc<rustls::crypto::CryptoProvider>> =
         std::sync::LazyLock::new(|| {
@@ -118,6 +167,10 @@ fn rustls_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
 }
 
 fn rustls_config() -> ProtoResult<std::sync::Arc<rustls::ClientConfig>> {
+    #[cfg(not(feature = "native"))]
+    return Err(ProtoError::Protocol("TLS is not available in this build".into()));
+    #[cfg(feature = "native")]
+    {
     let mut roots = rustls::RootCertStore::empty();
     for cert in rustls_native_certs::load_native_certs().certs {
         let _ = roots.add(cert);
@@ -128,6 +181,7 @@ fn rustls_config() -> ProtoResult<std::sync::Arc<rustls::ClientConfig>> {
         .with_root_certificates(roots)
         .with_no_client_auth();
     Ok(std::sync::Arc::new(config))
+    }
 }
 
 fn rustls_wrap(

@@ -7,6 +7,9 @@ description.workspace = true
 
 [dependencies]
 rustbird-core = { path = "../rustbird-core" }
-rustbird-proto = { path = "../rustbird-proto" }
+rustbird-proto = { path = "../rustbird-proto", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rustbird-proto = { path = "../rustbird-proto", features = ["native"] }

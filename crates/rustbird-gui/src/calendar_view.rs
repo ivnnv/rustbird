@@ -1231,11 +1231,7 @@ impl RustbirdApp {
 
         if self.cal_scroll_pending.replace(false) {
             // Start the day at 07:00, or an hour before "now" when later.
-            let now_h = (std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0)
-                .rem_euclid(86400))
+            let now_h = (crate::unix_now().rem_euclid(86400))
                 / 3600;
             let target = if days.contains(&today) && now_h - 2 > 7 {
                 (now_h - 2).min(16)
@@ -1379,10 +1375,7 @@ impl RustbirdApp {
             );
         }
         let now_secs = {
-            let utc = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
+            let utc = crate::unix_now();
             rustbird_calendar::tz::local_tzid()
                 .and_then(|z| rustbird_calendar::tz::utc_to_local(&z, utc))
                 .unwrap_or(utc)

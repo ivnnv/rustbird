@@ -1,0 +1,12 @@
+{
+  "name": "Rustbird web",
+  "short_name": "Rustbird",
+  "version": "0.0.1",
+  "start_url": "/",
+  "display": "standalone",
+  "icons": [{ "src": "/icon.png", "sizes": "1024x1024", "type": "image/png" }],
+  "permissions_policy": {
+    "direct-sockets": ["self"],
+    "cross-origin-isolated": ["self"]
+  }
+}

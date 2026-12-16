@@ -8,5 +8,8 @@ description = "Rustbird use-case layer: sync, send and account provisioning shar
 [dependencies]
 rustbird-core = { path = "../rustbird-core" }
 rustbird-store = { path = "../rustbird-store" }
-rustbird-proto = { path = "../rustbird-proto" }
+rustbird-proto = { path = "../rustbird-proto", default-features = false }
 rustbird-calendar = { path = "../rustbird-calendar" }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rustbird-proto = { path = "../rustbird-proto", features = ["native"] }

@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub mod condstore;
+#[cfg(not(target_family = "wasm"))]
 pub mod gloda;
 
 pub type StoreResult<T> = Result<T, StoreError>;
@@ -732,6 +733,12 @@ impl Store {
     /// Candidate paths from the Gloda index (reconciled first), or
     /// `None` to fall back to a plain folder scan. Index failures are
     /// non-fatal: search must work with or without the index.
+    #[cfg(target_family = "wasm")]
+    fn gloda_paths(&self, _folder: &str, _q: &SearchQuery) -> Option<Vec<PathBuf>> {
+        None
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     fn gloda_paths(&self, folder: &str, q: &SearchQuery) -> Option<Vec<PathBuf>> {
         let mut gloda = gloda::Gloda::open(&gloda::gloda_db_path(&self.root)).ok()?;
         gloda.reconcile(self, Some(folder)).ok()?;
