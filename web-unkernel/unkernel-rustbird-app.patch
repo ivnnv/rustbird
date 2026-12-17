@@ -1,0 +1,83 @@
+diff --git a/web/src/apps/tools/index.ts b/web/src/apps/tools/index.ts
+index af00c76..7fef9df 100644
+--- a/web/src/apps/tools/index.ts
++++ b/web/src/apps/tools/index.ts
+@@ -10,6 +10,7 @@ import { defineGroup } from "../types.ts";
+ import git from "./git.ts";
+ import nvim from "./nvim.ts";
+ import zed from "./zed.ts";
++import rustbird from "./rustbird.ts";
+ import hex from "./hex.ts";
+ import tmux from "./tmux.ts";
+ import go from "./go.ts";
+@@ -24,4 +25,4 @@ export default defineGroup({
+ 	// Code brackets and a slash.
+ 	icon: { svg: '<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 4.5l-3 15"/></g>' },
+ 	colors: ["#6366f1", "#1e1b4b"],
+-}, [git, nvim, zed, hex, tmux, go, rust, thonny, gtkterm, serialmon, bluetooth]);
++}, [git, nvim, zed, rustbird, hex, tmux, go, rust, thonny, gtkterm, serialmon, bluetooth]);
+diff --git a/web/src/config.ts b/web/src/config.ts
+index 01abe20..f794aa3 100644
+--- a/web/src/config.ts
++++ b/web/src/config.ts
+@@ -261,6 +261,8 @@ export const DEFAULT_ROUTES: Readonly<Record<string, string>> = Object.freeze({
+ 	// And /ppa/OWNER/PPA/ubuntu and /ports/ubuntu-ports (Launchpad's and ports.ubuntu.com's dists
+ 	// and pool, arm64 and all), which VLC's script asks first likewise (apps/media/vlc.ts).
+ 	"mirror.unkernel.dev": "https://mirror.unkernel.dev",
++	// Rustbird experiment: the binary and demo profile from the page's own origin (web/public/rustbird/).
++	"rustbird.local": typeof location === "undefined" ? "" : `${location.origin}/rustbird`,
+ 	// Ladybird's apt repository (apps/browsers/ladybird.ts), as Debian's.
+ 	"apt.ladybird.org": "https://mirror.unkernel.dev/ladybird",
+ });
+diff --git a/web/src/launcher.ts b/web/src/launcher.ts
+index 76f8ef7..75c6324 100644
+--- a/web/src/launcher.ts
++++ b/web/src/launcher.ts
+@@ -571,6 +571,9 @@ export function showcaseFromUrl(): void {
+ /** Apps between the click and their window appearing (checked, their files being written). */
+ const starting = new Set<string>();
+ 
++/** Rustbird experiment: KW.launchRustbird() starts the Rustbird app (apps/tools/rustbird.ts). */
++import("./apps/tools/rustbird.ts").then((m) => { (KW as unknown as Record<string, unknown>).launchRustbird = () => launch(m.default); });
++
+ /** The terminal an app runs in (named after it), if one is open. */
+ export const appTerminal = (d: AppDef) => KW.windows?.list().find((w) => w.n !== 0 && w.name === d.id);
+ 
+diff --git a/web/src/apps/tools/rustbird.ts b/web/src/apps/tools/rustbird.ts
+new file mode 100644
+index 0000000..a0a72e7
+--- /dev/null
++++ b/web/src/apps/tools/rustbird.ts
+@@ -0,0 +1,32 @@
++// Rustbird: the unmodified aarch64 Linux build of rustbird-gui (GPUI on wgpu) as a window on the
++// page's Wayland desktop, on guest Vulkan (this browser's WebGPU). The guest fetches the binary and
++// a demo profile (~/.rustbird, Maildir) from the page's own origin through the route rustbird.local.
++import type { TerminalApp } from "../types.ts";
++
++const RUSTBIRD_SH = String.raw`#!/bin/sh
++set -e
++BIN=$HOME/.local/bin/rustbird-gui
++if [ ! -x "$BIN" ]; then
++	mkdir -p "$HOME/.local/bin"
++	echo "Fetching rustbird-gui"
++	curl -fsL -o "$BIN.part" http://rustbird.local/rustbird-gui.bin && chmod +x "$BIN.part" && mv "$BIN.part" "$BIN"
++fi
++if [ ! -d "$HOME/.rustbird" ]; then
++	echo "Fetching the demo profile"
++	curl -fsL http://rustbird.local/profile.tgz | tar -xz -C "$HOME"
++fi
++echo "rustbird-gui start $(date +%s.%N)"
++exec "$BIN" "$@"
++`;
++
++export default {
++	id: "rustbird",
++	title: "Rustbird",
++	desc: "The Rustbird mail client (unmodified Linux build) in a window on the page, on this browser's WebGPU",
++	icon: { svg: '<path d="M2 5h20v14H2zM2 5l10 8 10-8" fill="none" stroke="currentColor" stroke-width="2"/>' },
++	colors: ["#f97316", "#1e3a8a"],
++	needs: { net: true, wayland: true, vk: true },
++	packages: { debian: ["libvulkan1", "libwayland-client0", "libwayland-cursor0", "libxkbcommon0", "libxkbcommon-x11-0", "libxcb1", "libxcb-xkb1", "libfreetype6", "libpng16-16t64", "libssl3t64", "libzstd1", "fonts-dejavu-core", "curl", "ca-certificates"] },
++	files: { "rustbird.sh": { content: RUSTBIRD_SH, mode: 0o755 } },
++	commands: ["./rustbird.sh"],
++} satisfies TerminalApp;
