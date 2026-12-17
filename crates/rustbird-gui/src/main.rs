@@ -880,9 +880,13 @@ const LIST_PANE_W: f32 = 380.0;
 /// Reading-pane room kept for the subject-row actions, and the subject's minimum width.
 const READER_ACTIONS_W: f32 = 300.0;
 const READER_SUBJECT_MIN_W: f32 = 140.0;
+/// Narrowest reading pane the wide layout still accepts.
+const READER_MIN_W: f32 = 360.0;
 /// Below this width the reader cannot get its minimum, so mail shows one pane at a time.
-const NARROW_MAX_W: f32 =
-    RAIL_W + FOLDER_PANE_W + LIST_PANE_W + READER_ACTIONS_W + READER_SUBJECT_MIN_W;
+const NARROW_MAX_W: f32 = RAIL_W + FOLDER_PANE_W + LIST_PANE_W + READER_MIN_W;
+/// Width of a newly opened main window; it must open in the wide layout.
+const DEFAULT_WINDOW_W: f32 = 1100.0;
+const _: () = assert!(DEFAULT_WINDOW_W >= NARROW_MAX_W);
 /// Minimum tap target edge in the narrow layout.
 const TOUCH_TARGET: f32 = 44.0;
 
@@ -6026,6 +6030,9 @@ impl Render for RustbirdApp {
         }
         self.viewport_w = window.viewport_size().width.as_f32();
         self.narrow = self.viewport_w < NARROW_MAX_W;
+        if !self.narrow {
+            self.show_cal_sheet = false;
+        }
         self.visible_bounds = window.fully_visible_bounds();
         self.sync_inputs(window, cx);
         if self.settings.auto_sync_on_startup && !self.auto_sync_done {
@@ -6470,7 +6477,7 @@ fn set_dock_badge(_label: Option<&str>) {}
 fn post_new_mail_notification(_title: &str, _body: &str) {}
 
 fn open_main_window(profile_dir: PathBuf, cx: &mut App, startup_rx: Option<Receiver<StartupData>>) {
-    let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
+    let bounds = Bounds::centered(None, size(px(DEFAULT_WINDOW_W), px(720.0)), cx);
     gpui_kit::open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
