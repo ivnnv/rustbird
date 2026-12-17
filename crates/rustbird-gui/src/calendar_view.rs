@@ -579,7 +579,7 @@ impl RustbirdApp {
             .flex_1()
             .min_h_0()
             .bg(p.surface)
-            .child(self.cal_sidebar(cx))
+            .when(!self.narrow, |d| d.child(self.cal_sidebar(cx)))
             .child(
                 div()
                     .flex()
@@ -634,8 +634,13 @@ impl RustbirdApp {
             .flex_row()
             .items_center()
             .gap_2()
-            .px(px(20.0))
-            .h(px(60.0))
+            .map(|d| {
+                if self.narrow {
+                    d.flex_wrap().px(px(8.0)).py(px(8.0))
+                } else {
+                    d.px(px(20.0)).h(px(60.0))
+                }
+            })
             .flex_none()
             .border_b_1()
             .border_color(p.border)
@@ -673,10 +678,28 @@ impl RustbirdApp {
             )
             .child(div().flex_1())
             .child(seg)
+            .when(self.narrow, |d| {
+                d.child(self.icon_button(
+                    "cal-sheet",
+                    KitIcon::Calendars,
+                    "Calendars",
+                    true,
+                    cx,
+                    |app, _cx| app.show_cal_sheet = true,
+                ))
+                .child(self.icon_button(
+                    "cal-new-event-narrow",
+                    KitIcon::Plus,
+                    "New event",
+                    true,
+                    cx,
+                    |app, _cx| app.cal_open_new(app.cal_selected_day, Some(9 * 3600)),
+                ))
+            })
             .into_any_element()
     }
 
-    fn cal_sidebar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(crate) fn cal_sidebar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let p = palette(cx);
         let today = today_days();
         let selected = self.cal_selected_day;
@@ -882,7 +905,13 @@ impl RustbirdApp {
         div()
             .flex()
             .flex_col()
-            .w(px(256.0))
+            .map(|d| {
+                if self.narrow {
+                    d.w_full()
+                } else {
+                    d.w(px(256.0))
+                }
+            })
             .flex_none()
             .h_full()
             .bg(p.sidebar)

@@ -27,8 +27,8 @@ extern crate gpui_kit as gpui;
 use calendar_view::CalMode;
 use compose::*;
 use gpui::{
-    div, hsla, img, prelude::FluentBuilder, px, rgb, size, App, AppContext, Bounds, Context,
-    Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
+    div, hsla, img, prelude::FluentBuilder, px, rgb, size, Anchor, App, AppContext, Bounds,
+    Context, Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
     KeyDownEvent, ObjectFit, ParentElement, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, Subscription, TaskExt, Window,
     WindowAppearance, WindowBounds, WindowOptions,
@@ -38,6 +38,7 @@ use gpui_kit::component::{
     avatar::Avatar,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    menu::{DropdownMenu, PopupMenu, PopupMenuItem},
     switch::Switch,
     theme::{Theme, ThemeMode},
     ActiveTheme, Disableable, Icon, Sizable, TitleBar,
@@ -872,6 +873,31 @@ enum AppView {
     Calendar,
 }
 
+/// Fixed widths of the wide layout's nav rail, folder pane and message list.
+const RAIL_W: f32 = 68.0;
+const FOLDER_PANE_W: f32 = 236.0;
+const LIST_PANE_W: f32 = 380.0;
+/// Reading-pane room kept for the subject-row actions, and the subject's minimum width.
+const READER_ACTIONS_W: f32 = 300.0;
+const READER_SUBJECT_MIN_W: f32 = 140.0;
+/// Below this width the reader cannot get its minimum, so mail shows one pane at a time.
+const NARROW_MAX_W: f32 =
+    RAIL_W + FOLDER_PANE_W + LIST_PANE_W + READER_ACTIONS_W + READER_SUBJECT_MIN_W;
+/// Minimum tap target edge in the narrow layout.
+const TOUCH_TARGET: f32 = 44.0;
+
+/// Mail pane shown in the narrow layout; the reader keeps the message it opened.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+enum MobilePane {
+    Folders,
+    #[default]
+    List,
+    Reader {
+        folder: String,
+        id: String,
+    },
+}
+
 impl Default for GuiSettings {
     fn default() -> Self {
         Self {
@@ -1060,6 +1086,14 @@ struct RustbirdApp {
     dock_badge: Option<String>,
     settings: GuiSettings,
     view: AppView,
+    /// Window narrower than `NARROW_MAX_W` (refreshed each render).
+    narrow: bool,
+    viewport_w: f32,
+    /// Window area not covered by the on-screen keyboard or system UI.
+    visible_bounds: Bounds<gpui::Pixels>,
+    mobile_pane: MobilePane,
+    /// Narrow calendar: the sidebar (calendars, mini month) shown as a sheet.
+    show_cal_sheet: bool,
     show_event_editor: bool,
     calendars: Vec<StoredCalendar>,
     selected_calendar: String,
@@ -1172,6 +1206,11 @@ impl RustbirdApp {
             show_about: false,
             show_settings: false,
             view: settings.view,
+            narrow: false,
+            viewport_w: 0.0,
+            visible_bounds: Bounds::default(),
+            mobile_pane: MobilePane::default(),
+            show_cal_sheet: false,
             show_event_editor: false,
             calendars,
             selected_calendar,
@@ -2519,6 +2558,8 @@ impl RustbirdApp {
             self.show_settings = false;
         } else if self.show_event_editor {
             self.show_event_editor = false;
+        } else if self.show_cal_sheet {
+            self.show_cal_sheet = false;
         } else if self.show_about {
             self.show_about = false;
         }
@@ -2533,8 +2574,20 @@ impl RustbirdApp {
         cx: &mut Context<Self>,
     ) {
         let ks = &ev.keystroke;
+        let overlay_open = self.compose.is_some()
+            || self.confirm_delete
+            || self.show_accounts
+            || self.show_addrbook
+            || self.show_settings
+            || self.show_event_editor
+            || self.show_cal_sheet
+            || self.show_about;
         if ks.key == "escape" {
-            self.close_top_overlay();
+            if !overlay_open && self.narrow && self.view == AppView::Mail {
+                self.mobile_back();
+            } else {
+                self.close_top_overlay();
+            }
             cx.notify();
             return;
         }
@@ -2577,20 +2630,16 @@ impl RustbirdApp {
             }
             return;
         }
-        let overlay_open = self.compose.is_some()
-            || self.confirm_delete
-            || self.show_accounts
-            || self.show_addrbook
-            || self.show_settings
-            || self.show_event_editor
-            || self.show_about;
         let plain = !(ks.modifiers.platform || ks.modifiers.control || ks.modifiers.alt);
         if overlay_open || !plain {
             return;
         }
         match self.view {
             AppView::Mail => {
-                if ks.key == "delete" {
+                // Narrow: only act on a message that is on screen.
+                let visible =
+                    !self.narrow || matches!(self.mobile_pane(), MobilePane::Reader { .. });
+                if ks.key == "delete" && visible {
                     self.act_selected("delete");
                     cx.notify();
                 }
@@ -2614,6 +2663,40 @@ impl RustbirdApp {
             self.settings.view = view;
             self.save_settings();
         }
+    }
+
+    /// Narrow-layout pane to show; the reader falls back to the list once
+    /// the message it opened is no longer the loaded one (deleted, moved, refreshed).
+    fn mobile_pane(&self) -> MobilePane {
+        match &self.mobile_pane {
+            MobilePane::Reader { folder, id }
+                if !self
+                    .message
+                    .as_ref()
+                    .is_some_and(|m| &m.folder == folder && &m.id == id) =>
+            {
+                MobilePane::List
+            }
+            pane => pane.clone(),
+        }
+    }
+
+    fn mobile_open_message(&mut self, id: &str) {
+        self.select_message(id);
+        if let Some(m) = &self.message {
+            self.mobile_pane = MobilePane::Reader {
+                folder: m.folder.clone(),
+                id: m.id.clone(),
+            };
+        }
+    }
+
+    fn mobile_back(&mut self) {
+        self.mobile_pane = match self.mobile_pane() {
+            MobilePane::Reader { .. } => MobilePane::List,
+            _ => MobilePane::Folders,
+        };
+        self.blur_fields();
     }
 
     /// Create the kit input states (needs a Window) and mirror their
@@ -2814,7 +2897,155 @@ enum BtnStyle {
     Quiet,
 }
 
+/// A command defined once (label, icon, enabled state, handler); each layout picks how to show it.
+#[derive(Clone, Copy)]
+struct AppCommand {
+    id: &'static str,
+    icon: KitIcon,
+    label: &'static str,
+    enabled: bool,
+    run: fn(&mut RustbirdApp, &mut Context<RustbirdApp>),
+}
+
 impl RustbirdApp {
+    fn nav_commands() -> [AppCommand; 5] {
+        let cmd = |id, icon, label, run| AppCommand {
+            id,
+            icon,
+            label,
+            enabled: true,
+            run,
+        };
+        [
+            cmd("nav-mail", KitIcon::Mail, "Mail", |app, _| {
+                app.switch_view(AppView::Mail)
+            }),
+            cmd("nav-cal", KitIcon::CalendarDays, "Calendar", |app, _| {
+                app.switch_view(AppView::Calendar)
+            }),
+            cmd("nav-contacts", KitIcon::BookUser, "Contacts", |app, _| {
+                app.show_addrbook = true
+            }),
+            cmd("nav-accounts", KitIcon::Users, "Accounts", |app, _| {
+                app.show_accounts = true
+            }),
+            cmd("nav-settings", KitIcon::Settings, "Settings", |app, _| {
+                app.show_settings = true
+            }),
+        ]
+    }
+
+    fn sync_command(&self) -> AppCommand {
+        let busy = self.pending.is_some();
+        AppCommand {
+            id: "tb-get",
+            icon: KitIcon::RefreshCw,
+            label: if busy { "Syncing…" } else { "Get Messages" },
+            enabled: !busy && !self.profile.accounts.is_empty(),
+            run: |app, cx| app.start_sync(cx, false),
+        }
+    }
+
+    fn compose_command(&self) -> AppCommand {
+        AppCommand {
+            id: "fp-compose",
+            icon: KitIcon::SquarePen,
+            label: "New message",
+            enabled: !self.profile.accounts.is_empty(),
+            run: |app, _| {
+                app.compose_new();
+                if app.compose.is_some() {
+                    app.focus_request = Some(FieldId::ComposeTo);
+                }
+            },
+        }
+    }
+
+    /// Reading-pane actions for the open message, in toolbar order.
+    fn reader_commands(flagged: bool, in_junk: bool) -> [AppCommand; 7] {
+        let cmd = |id, icon, label, run| AppCommand {
+            id,
+            icon,
+            label,
+            enabled: true,
+            run,
+        };
+        [
+            cmd("rp-reply", KitIcon::Reply, "Reply", |app, _| {
+                app.compose_reply(false)
+            }),
+            cmd("rp-reply-all", KitIcon::ReplyAll, "Reply All", |app, _| {
+                app.compose_reply(true)
+            }),
+            cmd("rp-forward", KitIcon::Forward, "Forward", |app, _| {
+                app.compose_forward()
+            }),
+            cmd(
+                "rp-flag",
+                KitIcon::Star,
+                if flagged { "Unflag" } else { "Flag" },
+                |app, _| app.act_selected("flag"),
+            ),
+            cmd("rp-archive", KitIcon::Archive, "Archive", |app, _| {
+                app.act_selected("archive")
+            }),
+            if in_junk {
+                cmd(
+                    "rp-junk",
+                    KitIcon::MailWarning,
+                    "Mark Not Junk",
+                    |app, _| app.act_selected("notjunk"),
+                )
+            } else {
+                cmd("rp-junk", KitIcon::MailWarning, "Mark as Junk", |app, _| {
+                    app.act_selected("junk")
+                })
+            },
+            cmd("rp-delete", KitIcon::Trash, "Delete", |app, _| {
+                app.act_selected("delete")
+            }),
+        ]
+    }
+
+    /// Compose body height: fixed on desktop; narrow fits it to the area above the keyboard.
+    fn compose_body_h(&self) -> f32 {
+        if self.narrow {
+            (self.visible_bounds.size.height.as_f32() - 420.0).max(120.0)
+        } else {
+            280.0
+        }
+    }
+
+    fn command_icon(&self, cmd: AppCommand, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.icon_button(cmd.id, cmd.icon, cmd.label, cmd.enabled, cx, cmd.run)
+    }
+
+    /// Popup-menu builder listing `cmds` with their labels (narrow "More" menus).
+    fn command_menu(
+        cmds: Vec<AppCommand>,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let this = cx.weak_entity();
+        move |mut menu, _window, _cx| {
+            for cmd in &cmds {
+                let this = this.clone();
+                let run = cmd.run;
+                menu = menu.item(
+                    PopupMenuItem::new(cmd.label)
+                        .icon(Icon::new(cmd.icon))
+                        .disabled(!cmd.enabled)
+                        .on_click(move |_ev, _window, cx| {
+                            let _ = this.update(cx, |app, cx| {
+                                run(app, cx);
+                                cx.notify();
+                            });
+                        }),
+                );
+            }
+            menu
+        }
+    }
+
     fn button(
         &self,
         id: impl Into<gpui::ElementId>,
@@ -2880,6 +3111,7 @@ impl RustbirdApp {
             .icon(Icon::new(icon))
             .tooltip(tooltip.to_string())
             .disabled(!enabled)
+            .when(self.narrow, |b| b.with_size(px(TOUCH_TARGET)))
             .on_click(cx.listener(move |app, _ev, _window, cx| {
                 f(app, cx);
                 cx.notify();
@@ -2922,7 +3154,7 @@ impl RustbirdApp {
                     .id(id)
                     .flex_1()
                     .min_w_0()
-                    .child(Textarea::new(body).h(px(280.0)))
+                    .child(Textarea::new(body).h(px(self.compose_body_h())))
                     .into_any_element();
             }
         }
@@ -2952,7 +3184,7 @@ impl RustbirdApp {
             .gap_3()
             .child(
                 div()
-                    .w(px(120.0))
+                    .w(px(if self.narrow { 64.0 } else { 120.0 }))
                     .text_sm()
                     .text_color(p.muted)
                     .child(label.to_string()),
@@ -3045,14 +3277,13 @@ impl RustbirdApp {
 
     fn nav_rail(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let p = palette(cx);
+        let narrow = self.narrow;
         let unread = self.inbox_unread();
-        let item = |id: &'static str,
-                    icon: KitIcon,
-                    label: &'static str,
-                    active: bool,
-                    badge: Option<String>,
-                    cx: &mut Context<Self>,
-                    f: Box<dyn Fn(&mut RustbirdApp)>| {
+        let tab = |group: &'static str,
+                   icon: KitIcon,
+                   label: &'static str,
+                   active: bool,
+                   badge: Option<String>| {
             let mut ic = div()
                 .relative()
                 .w(px(40.0))
@@ -3069,7 +3300,7 @@ impl RustbirdApp {
             ic = if active {
                 ic.bg(p.accent.opacity(0.14))
             } else {
-                ic.group_hover(id, |s| s.bg(p.hover))
+                ic.group_hover(group, |s| s.bg(p.hover))
             };
             if let Some(b) = badge {
                 ic = ic.child(
@@ -3094,19 +3325,10 @@ impl RustbirdApp {
                 );
             }
             div()
-                .id(id)
-                .group(id)
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap(px(3.0))
-                .w(px(56.0))
-                .py(px(4.0))
-                .cursor_pointer()
-                .on_click(cx.listener(move |app, _ev, _w, cx| {
-                    f(app);
-                    cx.notify();
-                }))
                 .child(ic)
                 .child(
                     div()
@@ -3119,8 +3341,26 @@ impl RustbirdApp {
                         .text_color(if active { p.fg } else { p.muted })
                         .child(label),
                 )
-                .into_any_element()
         };
+        let item =
+            |cmd: AppCommand, active: bool, badge: Option<String>, cx: &mut Context<Self>| {
+                tab(cmd.id, cmd.icon, cmd.label, active, badge)
+                    .id(cmd.id)
+                    .group(cmd.id)
+                    .map(|d| {
+                        if narrow {
+                            d.flex_1().h(px(56.0)).justify_center()
+                        } else {
+                            d.w(px(56.0)).py(px(4.0))
+                        }
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |app, _ev, _w, cx| {
+                        (cmd.run)(app, cx);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            };
         let badge = (unread > 0).then(|| {
             if unread > 99 {
                 "99+".to_string()
@@ -3128,57 +3368,41 @@ impl RustbirdApp {
                 unread.to_string()
             }
         });
-        let mail = item(
-            "nav-mail",
-            KitIcon::Mail,
-            "Mail",
-            self.view == AppView::Mail,
-            badge,
-            cx,
-            Box::new(|app| app.switch_view(AppView::Mail)),
-        );
-        let cal = item(
-            "nav-cal",
-            KitIcon::CalendarDays,
-            "Calendar",
-            self.view == AppView::Calendar,
-            None,
-            cx,
-            Box::new(|app| app.switch_view(AppView::Calendar)),
-        );
-        let contacts = item(
-            "nav-contacts",
-            KitIcon::BookUser,
-            "Contacts",
-            false,
-            None,
-            cx,
-            Box::new(|app| app.show_addrbook = true),
-        );
-        let accounts = item(
-            "nav-accounts",
-            KitIcon::Users,
-            "Accounts",
-            false,
-            None,
-            cx,
-            Box::new(|app| app.show_accounts = true),
-        );
-        let settings = item(
-            "nav-settings",
-            KitIcon::Settings,
-            "Settings",
-            false,
-            None,
-            cx,
-            Box::new(|app| app.show_settings = true),
-        );
+        let [mail_cmd, cal_cmd, contacts_cmd, accounts_cmd, settings_cmd] = Self::nav_commands();
+        let mail = item(mail_cmd, self.view == AppView::Mail, badge, cx);
+        let cal = item(cal_cmd, self.view == AppView::Calendar, None, cx);
+        if narrow {
+            let more = div().flex_1().flex().justify_center().child(
+                Button::new("nav-more")
+                    .ghost()
+                    .h(px(56.0))
+                    .child(tab("nav-more", KitIcon::Ellipsis, "More", false, None))
+                    .dropdown_menu_with_anchor(
+                        Anchor::BottomRight,
+                        Self::command_menu(vec![contacts_cmd, accounts_cmd, settings_cmd], cx),
+                    ),
+            );
+            return div()
+                .flex()
+                .flex_row()
+                .flex_none()
+                .bg(p.sidebar)
+                .border_t_1()
+                .border_color(p.border)
+                .child(mail)
+                .child(cal)
+                .child(more)
+                .into_any_element();
+        }
+        let contacts = item(contacts_cmd, false, None, cx);
+        let accounts = item(accounts_cmd, false, None, cx);
+        let settings = item(settings_cmd, false, None, cx);
         div()
             .flex()
             .flex_col()
             .items_center()
             .gap_2()
-            .w(px(68.0))
+            .w(px(RAIL_W))
             .flex_none()
             .h_full()
             .py(px(12.0))
@@ -3226,8 +3450,7 @@ impl RustbirdApp {
 
     fn toolbar(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let p = palette(cx);
-        let busy = self.pending.is_some();
-        let has_account = !self.profile.accounts.is_empty();
+        let sync = self.sync_command();
         let search =
             div()
                 .w(px(300.0))
@@ -3246,20 +3469,20 @@ impl RustbirdApp {
             .child(search)
             .child(div().flex_1())
             .child(Self::action_button(
-                "tb-get",
-                KitIcon::RefreshCw,
-                if busy { "Syncing…" } else { "Get Messages" },
+                sync.id,
+                sync.icon,
+                sync.label,
                 BtnStyle::Normal,
-                !busy && has_account,
+                sync.enabled,
                 cx,
-                |app, cx| app.start_sync(cx, false),
+                sync.run,
             ))
             .into_any_element()
     }
 
     fn folder_pane(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let p = palette(cx);
-        let has_account = !self.profile.accounts.is_empty();
+        let compose = self.compose_command();
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         for f in &self.folders {
             let selected = f.name == self.selected_folder;
@@ -3275,12 +3498,13 @@ impl RustbirdApp {
                 .rounded_md()
                 .pl(px(10.0 + depth as f32 * 16.0))
                 .pr(px(10.0))
-                .h(px(34.0))
+                .h(px(if self.narrow { TOUCH_TARGET } else { 34.0 }))
                 .flex_none()
                 .cursor_pointer()
                 .on_click(cx.listener(move |app, _ev, _window, cx| {
                     app.blur_fields();
                     app.select_folder(&name.clone());
+                    app.mobile_pane = MobilePane::List;
                     cx.notify();
                 }))
                 .child(
@@ -3293,7 +3517,13 @@ impl RustbirdApp {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_sm()
+                        .map(|d| {
+                            if self.narrow {
+                                d.text_base()
+                            } else {
+                                d.text_sm()
+                            }
+                        })
                         .font_weight(if selected || f.unread > 0 {
                             FontWeight::SEMIBOLD
                         } else {
@@ -3339,8 +3569,13 @@ impl RustbirdApp {
         let mut col = div()
             .flex()
             .flex_col()
-            .w(px(236.0))
-            .flex_none()
+            .map(|d| {
+                if self.narrow {
+                    d.flex_1().w_full().min_h_0()
+                } else {
+                    d.w(px(FOLDER_PANE_W)).flex_none()
+                }
+            })
             .h_full()
             .bg(p.sidebar)
             .border_r_1()
@@ -3355,17 +3590,14 @@ impl RustbirdApp {
                     .border_b_1()
                     .border_color(p.border)
                     .child(
-                        Button::new("fp-compose")
+                        Button::new(compose.id)
                             .primary()
                             .w_full()
-                            .icon(Icon::new(KitIcon::SquarePen))
-                            .label("New message")
-                            .disabled(!has_account)
-                            .on_click(cx.listener(|app, _ev, _w, cx| {
-                                app.compose_new();
-                                if app.compose.is_some() {
-                                    app.focus_request = Some(FieldId::ComposeTo);
-                                }
+                            .icon(Icon::new(compose.icon))
+                            .label(compose.label)
+                            .disabled(!compose.enabled)
+                            .on_click(cx.listener(move |app, _ev, _w, cx| {
+                                (compose.run)(app, cx);
                                 cx.notify();
                             })),
                     ),
@@ -3502,9 +3734,15 @@ impl RustbirdApp {
         // also reserves the date label; subject budget reserves the marker
         // icons. 0.92 factor covers char_em model error (see wrap_line use
         // in the reading pane).
+        // The narrow layout's list spans the window: same 98px of row chrome.
+        let text_px = if self.narrow {
+            self.viewport_w - 98.0
+        } else {
+            282.0
+        };
         let date_label = date_friendly(m.date.or(m.internal_date));
         let date_px = date_label.chars().map(char_em).sum::<f32>() * 12.0;
-        let sender_em = ((282.0 - 8.0 - date_px) / 14.0 * 0.92).max(4.0);
+        let sender_em = ((text_px - 8.0 - date_px) / 14.0 * 0.92).max(4.0);
         let who_shown = ellipsize(&who, sender_em);
         let marker_icons = u8::from(m.has_attachments) + u8::from(flagged);
         let markers_px = if marker_icons > 0 {
@@ -3512,7 +3750,7 @@ impl RustbirdApp {
         } else {
             0.0
         };
-        let subject_em = ((282.0 - markers_px) / 14.0 * 0.92).max(4.0);
+        let subject_em = ((text_px - markers_px) / 14.0 * 0.92).max(4.0);
         let subject = ellipsize(
             if m.subject.is_empty() {
                 "(no subject)"
@@ -3544,13 +3782,14 @@ impl RustbirdApp {
             .gap(px(10.0))
             .items_start()
             .mx(px(8.0))
+            .when(self.narrow, |d| d.w(px(self.viewport_w - 16.0)))
             .px(px(10.0))
             .py(px(10.0))
             .rounded_lg()
             .cursor_pointer()
             .on_click(cx.listener(move |app, _ev, _window, cx| {
                 app.blur_fields();
-                app.select_message(&id_clone.clone());
+                app.mobile_open_message(&id_clone);
                 cx.notify();
             }))
             .child(
@@ -3644,25 +3883,65 @@ impl RustbirdApp {
                 truncate(&self.search, 24)
             );
         }
-        let header = div()
-            .flex()
-            .flex_col()
-            .justify_center()
-            .px(px(18.0))
-            .h(px(64.0))
-            .flex_none()
+        let title = div()
+            .text_lg()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(p.fg)
             .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.fg)
-                    .child(
-                        folder_info
-                            .map(|f| f.name.clone())
-                            .unwrap_or_else(|| self.selected_folder.clone()),
-                    ),
-            )
-            .child(div().text_xs().text_color(p.muted).child(sub));
+                folder_info
+                    .map(|f| f.name.clone())
+                    .unwrap_or_else(|| self.selected_folder.clone()),
+            );
+        let header = if self.narrow {
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .border_b_1()
+                .border_color(p.border)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .h(px(56.0))
+                        .px(px(4.0))
+                        .child(self.icon_button(
+                            "list-back",
+                            KitIcon::ChevronLeft,
+                            "Folders",
+                            true,
+                            cx,
+                            |app, _cx| app.mobile_back(),
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(title.truncate())
+                                .child(div().truncate().text_xs().text_color(p.muted).child(sub)),
+                        )
+                        .child(self.command_icon(self.sync_command(), cx))
+                        .child(self.command_icon(self.compose_command(), cx)),
+                )
+                .child(div().px(px(12.0)).pb(px(10.0)).child(self.search_input(
+                    FieldId::Search,
+                    "search-input",
+                    cx,
+                )))
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .px(px(18.0))
+                .h(px(64.0))
+                .flex_none()
+                .child(title)
+                .child(div().text_xs().text_color(p.muted).child(sub))
+        };
         let body: gpui::AnyElement = if self.metas.is_empty() {
             div()
                 .flex()
@@ -3729,8 +4008,13 @@ impl RustbirdApp {
         div()
             .flex()
             .flex_col()
-            .w(px(380.0))
-            .flex_none()
+            .map(|d| {
+                if self.narrow {
+                    d.flex_1().w_full().min_h_0()
+                } else {
+                    d.w(px(LIST_PANE_W)).flex_none()
+                }
+            })
             .h_full()
             .bg(p.surface)
             .border_r_1()
@@ -4128,78 +4412,23 @@ impl RustbirdApp {
             recipients = format!("{} · cc {}", recipients, format_addresses(&msg.cc));
         }
         let in_junk = msg.folder.eq_ignore_ascii_case(FOLDER_JUNK);
-        let (junk_label, junk_op) = if in_junk {
-            ("Mark Not Junk", "notjunk")
-        } else {
-            ("Mark as Junk", "junk")
-        };
-        let actions = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .flex_none()
-            .child(
-                self.icon_button("rp-reply", KitIcon::Reply, "Reply", true, cx, |app, _cx| {
-                    app.compose_reply(false)
-                }),
-            )
-            .child(self.icon_button(
-                "rp-reply-all",
-                KitIcon::ReplyAll,
-                "Reply All",
-                true,
-                cx,
-                |app, _cx| app.compose_reply(true),
-            ))
-            .child(self.icon_button(
-                "rp-forward",
-                KitIcon::Forward,
-                "Forward",
-                true,
-                cx,
-                |app, _cx| app.compose_forward(),
-            ))
-            .child(self.icon_button(
-                "rp-flag",
-                KitIcon::Star,
-                if flagged { "Unflag" } else { "Flag" },
-                true,
-                cx,
-                |app, _cx| app.act_selected("flag"),
-            ))
-            .child(self.icon_button(
-                "rp-archive",
-                KitIcon::Archive,
-                "Archive",
-                true,
-                cx,
-                |app, _cx| app.act_selected("archive"),
-            ))
-            .child(self.icon_button(
-                "rp-junk",
-                KitIcon::MailWarning,
-                junk_label,
-                true,
-                cx,
-                move |app, _cx| app.act_selected(junk_op),
-            ))
-            .child(self.icon_button(
-                "rp-delete",
-                KitIcon::Trash,
-                "Delete",
-                true,
-                cx,
-                |app, _cx| app.act_selected("delete"),
-            ));
+        let commands = Self::reader_commands(flagged, in_junk);
 
-        // Inner reading-pane width in px: viewport minus folder pane
-        // (236), message list (380) and body padding (28*2). The subject
-        // is wrapped to this width (see wrap_line); the body is laid out
-        // by the rich text view itself.
-        let pane_inner_px =
-            (window.viewport_size().width.as_f32() - 236.0 - 380.0 - 56.0).max(160.0);
-        let subject_max_em = (pane_inner_px - 300.0).max(140.0) / 20.0 * 0.85;
+        // Narrow: the pane spans the window with 16px padding, and the
+        // actions sit in the top bar instead of beside the subject.
+        let pad = if self.narrow { 16.0 } else { 28.0 };
+        let (pane_inner_px, subject_max_em) = if self.narrow {
+            let inner = (self.viewport_w - 2.0 * pad).max(160.0);
+            (inner, inner / 20.0 * 0.85)
+        } else {
+            let inner =
+                (window.viewport_size().width.as_f32() - FOLDER_PANE_W - LIST_PANE_W - 56.0)
+                    .max(160.0);
+            (
+                inner,
+                (inner - READER_ACTIONS_W).max(READER_SUBJECT_MIN_W) / 20.0 * 0.85,
+            )
+        };
         // Build the display body once per message and the wrapped subject
         // once per width (bucketed to 10px so resizes do not rewrap every
         // frame); HTML source is capped at 64 KiB.
@@ -4308,7 +4537,7 @@ impl RustbirdApp {
             .w_full()
             .min_w_0()
             .gap(px(2.0))
-            .px(px(28.0))
+            .px(px(pad))
             .py(px(20.0))
             .text_sm()
             .text_color(p.fg)
@@ -4505,91 +4734,160 @@ impl RustbirdApp {
             body_col = body_col.child(wrap);
         }
 
-        div()
+        let date = msg.date.map(rustbird_mime::format_date).unwrap_or_default();
+        let (top_bar, inline_actions) = if self.narrow {
+            let bar = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .flex_none()
+                .h(px(56.0))
+                .px(px(4.0))
+                .border_b_1()
+                .border_color(p.border)
+                .child(self.icon_button(
+                    "rp-back",
+                    KitIcon::ChevronLeft,
+                    "Back to list",
+                    true,
+                    cx,
+                    |app, _cx| app.mobile_back(),
+                ))
+                .child(div().flex_1())
+                .children(
+                    commands
+                        .iter()
+                        .filter(|c| matches!(c.id, "rp-reply" | "rp-archive"))
+                        .map(|c| self.command_icon(*c, cx)),
+                )
+                .child(
+                    Button::new("rp-more")
+                        .ghost()
+                        .icon(Icon::new(KitIcon::Ellipsis))
+                        .label("More")
+                        .h(px(TOUCH_TARGET))
+                        .dropdown_menu_with_anchor(
+                            Anchor::TopRight,
+                            Self::command_menu(
+                                commands
+                                    .into_iter()
+                                    .filter(|c| !matches!(c.id, "rp-reply" | "rp-archive"))
+                                    .collect(),
+                                cx,
+                            ),
+                        ),
+                );
+            (Some(bar), None)
+        } else {
+            let actions = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .flex_none()
+                .children(commands.map(|cmd| self.command_icon(cmd, cx)));
+            (None, Some(actions))
+        };
+        let header = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .px(px(pad))
+            .pt(px(18.0))
+            .pb(px(18.0))
+            .border_b_1()
+            .border_color(p.border)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_start()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .w_full()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .pt(px(4.0))
+                            .text_xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.fg)
+                            .child(subject_cached),
+                    )
+                    .children(inline_actions),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .child(self.avatar(&from_label, 40.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.fg)
+                                    .child(from_label.clone()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(p.muted)
+                                    .child(recipients),
+                            )
+                            .when(self.narrow, |d| {
+                                d.child(
+                                    div()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(p.muted)
+                                        .child(date.clone()),
+                                )
+                            }),
+                    )
+                    .when(!self.narrow, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(p.muted)
+                                .child(date.clone()),
+                        )
+                    }),
+            );
+        let scroll = div()
+            .id("reading-scroll")
+            .track_scroll(&self.reading_scroll)
+            .overflow_y_scroll()
+            .overflow_x_hidden()
+            .w_full()
+            .min_w_0()
+            .flex_1()
+            .min_h_0();
+        let pane = div()
             .flex_1()
             .min_w_0()
             .h_full()
             .bg(p.surface)
             .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .px(px(28.0))
-                    .pt(px(18.0))
-                    .pb(px(18.0))
-                    .border_b_1()
-                    .border_color(p.border)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_start()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .w_full()
-                                    .min_w_0()
-                                    .whitespace_normal()
-                                    .pt(px(4.0))
-                                    .text_xl()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.fg)
-                                    .child(subject_cached),
-                            )
-                            .child(actions),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap_3()
-                            .child(self.avatar(&from_label, 40.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(1.0))
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_sm()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(p.fg)
-                                            .child(from_label.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_xs()
-                                            .text_color(p.muted)
-                                            .child(recipients),
-                                    ),
-                            )
-                            .child(div().flex_none().text_xs().text_color(p.muted).child(
-                                msg.date.map(rustbird_mime::format_date).unwrap_or_default(),
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .id("reading-scroll")
-                    .track_scroll(&self.reading_scroll)
-                    .overflow_y_scroll()
-                    .overflow_x_hidden()
-                    .w_full()
-                    .min_w_0()
-                    .flex_1()
-                    .min_h_0()
-                    .child(body_col),
-            )
-            .into_any_element()
+            .flex_col();
+        // Narrow: the header scrolls away with the body, as in phone mail apps.
+        match top_bar {
+            Some(bar) => pane.child(bar).child(scroll.child(header).child(body_col)),
+            None => pane.child(header).child(scroll.child(body_col)),
+        }
+        .into_any_element()
     }
 
     fn status_bar(&self, p: &Palette) -> gpui::AnyElement {
@@ -4624,11 +4922,13 @@ impl RustbirdApp {
                     .bg(dot),
             )
             .child(div().flex_1().min_w_0().truncate().child(text))
-            .child(
-                div()
-                    .text_color(p.faint)
-                    .child(self.profile_dir.display().to_string()),
-            )
+            .when(!self.narrow, |d| {
+                d.child(
+                    div()
+                        .text_color(p.faint)
+                        .child(self.profile_dir.display().to_string()),
+                )
+            })
             .into_any_element()
     }
 
@@ -4662,15 +4962,27 @@ impl RustbirdApp {
                     .id("overlay-panel")
                     .flex()
                     .flex_col()
-                    .w(px(width))
-                    .max_h(px(height))
-                    .h(px(height))
-                    .rounded(px(14.0))
+                    .map(|d| {
+                        // Narrow: a sheet filling the area the keyboard leaves visible.
+                        if self.narrow {
+                            let vb = self.visible_bounds;
+                            d.absolute()
+                                .left(vb.origin.x)
+                                .top(vb.origin.y)
+                                .w(vb.size.width)
+                                .h(vb.size.height)
+                        } else {
+                            d.w(px(width))
+                                .max_h(px(height))
+                                .h(px(height))
+                                .rounded(px(14.0))
+                                .border_1()
+                                .border_color(p.border)
+                                .shadow_2xl()
+                        }
+                    })
                     .bg(p.surface)
                     .text_color(p.fg)
-                    .border_1()
-                    .border_color(p.border)
-                    .shadow_2xl()
                     .overflow_hidden()
                     // Swallow clicks so they don't reach the backdrop.
                     .on_click(|_ev, _w, cx| cx.stop_propagation())
@@ -4698,6 +5010,7 @@ impl RustbirdApp {
                                     .ghost()
                                     .icon(Icon::new(KitIcon::X))
                                     .tooltip("Close (Esc)")
+                                    .when(self.narrow, |b| b.with_size(px(TOUCH_TARGET)))
                                     .on_click(cx.listener(|app, _ev, _window, cx| {
                                         app.close_top_overlay();
                                         cx.notify();
@@ -4724,7 +5037,12 @@ impl RustbirdApp {
         };
         let busy = self.pending_label.starts_with("Sending");
 
-        let mut from_row = div().flex().flex_row().items_center().gap_2();
+        let mut from_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .when(self.narrow, |d| d.flex_1().min_w_0().flex_wrap());
         if self.profile.accounts.len() <= 1 {
             let label = self
                 .profile
@@ -4781,7 +5099,13 @@ impl RustbirdApp {
                     .flex_row()
                     .items_center()
                     .gap_3()
-                    .child(div().w(px(120.0)).text_sm().text_color(p.muted).child(""))
+                    .child(
+                        div()
+                            .w(px(if self.narrow { 64.0 } else { 120.0 }))
+                            .text_sm()
+                            .text_color(p.muted)
+                            .child(""),
+                    )
                     .child(self.button(
                         "compose-show-bcc",
                         "Bcc",
@@ -4909,23 +5233,79 @@ impl RustbirdApp {
                     .child(state.error.clone()),
             );
         }
+        let actions = div()
+            .flex()
+            .flex_row()
+            .gap_2()
+            .when(self.narrow, |d| d.flex_wrap())
+            .child(self.button(
+                "compose-send",
+                if busy { "Sending…" } else { "Send" },
+                BtnStyle::Primary,
+                !busy,
+                cx,
+                |app, cx| app.compose_action(ComposeAction::Send, cx),
+            ))
+            .child(self.button(
+                "compose-draft",
+                "Save Draft",
+                BtnStyle::Normal,
+                true,
+                cx,
+                |app, cx| app.compose_action(ComposeAction::Draft, cx),
+            ))
+            .child(self.button(
+                "compose-later",
+                "Send Later",
+                BtnStyle::Normal,
+                true,
+                cx,
+                |app, cx| app.compose_action(ComposeAction::Later, cx),
+            ))
+            .child(div().flex_1())
+            .child(self.button(
+                "compose-discard",
+                "Discard",
+                BtnStyle::Danger,
+                true,
+                cx,
+                |app, _cx| {
+                    app.compose = None;
+                    app.set_status("Compose discarded");
+                },
+            ));
+        let hint = div().text_xs().text_color(p.muted).child(
+            "Ctrl+Enter (or Cmd+Enter) sends. Bcc recipients are not shown to other recipients.",
+        );
+        if self.narrow {
+            // Narrow: the fields scroll and the send actions stay pinned above the keyboard.
+            let content = div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .child(
+                    div()
+                        .id("compose-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(body.child(hint)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .px_5()
+                        .py_3()
+                        .border_t_1()
+                        .border_color(p.border)
+                        .child(actions),
+                );
+            return self.overlay_shell("New Message", 760.0, 680.0, cx, content.into_any_element());
+        }
         body = body
             .child(div().h(px(1.0)).bg(p.border))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_2()
-                    .child(self.button("compose-send", if busy { "Sending…" } else { "Send" }, BtnStyle::Primary, !busy, cx, |app, cx| app.compose_action(ComposeAction::Send, cx)))
-                    .child(self.button("compose-draft", "Save Draft", BtnStyle::Normal, true, cx, |app, cx| app.compose_action(ComposeAction::Draft, cx)))
-                    .child(self.button("compose-later", "Send Later", BtnStyle::Normal, true, cx, |app, cx| app.compose_action(ComposeAction::Later, cx)))
-                    .child(div().flex_1())
-                    .child(self.button("compose-discard", "Discard", BtnStyle::Danger, true, cx, |app, _cx| {
-                        app.compose = None;
-                        app.set_status("Compose discarded");
-                    })),
-            )
-            .child(div().text_xs().text_color(p.muted).child("Ctrl+Enter (or Cmd+Enter) sends. Bcc recipients are not shown to other recipients."));
+            .child(actions)
+            .child(hint);
         self.overlay_shell("New Message", 760.0, 680.0, cx, body.into_any_element())
     }
 
@@ -5132,6 +5512,7 @@ impl RustbirdApp {
                     .flex()
                     .flex_row()
                     .gap_2()
+                    .when(self.narrow, |d| d.flex_wrap())
                     .child(self.button("acct-add", "Add / Save account", BtnStyle::Primary, true, cx, |app, _cx| app.add_account_from_form()))
                     .child(self.button("acct-oauth", "Sign in with Google (OAuth)…", BtnStyle::Normal, self.pending.is_none(), cx, |app, cx| app.start_oauth_signin(cx)))
                     .child(self.button("acct-gmail", "Add Gmail (one click)", BtnStyle::Primary, self.pending.is_none(), cx, |app, cx| app.start_gmail_oneclick(cx))),
@@ -5379,9 +5760,10 @@ impl RustbirdApp {
             .gap_3()
             .px(px(12.0))
             .py(px(9.0))
+            .when(self.narrow, |d| d.flex_wrap())
             .child(
                 div()
-                    .flex_1()
+                    .map(|d| if self.narrow { d.w_full() } else { d.flex_1() })
                     .min_w_0()
                     .flex()
                     .flex_col()
@@ -5642,6 +6024,9 @@ impl Render for RustbirdApp {
                 });
             });
         }
+        self.viewport_w = window.viewport_size().width.as_f32();
+        self.narrow = self.viewport_w < NARROW_MAX_W;
+        self.visible_bounds = window.fully_visible_bounds();
         self.sync_inputs(window, cx);
         if self.settings.auto_sync_on_startup && !self.auto_sync_done {
             self.auto_sync_done = true;
@@ -5664,38 +6049,75 @@ impl Render for RustbirdApp {
             self.dock_badge = dock;
         }
         let p = palette(cx);
-        let content = match self.view {
-            AppView::Mail => div()
+        let body = if self.narrow {
+            // One pane at a time, with the nav rail as a bottom tab bar.
+            let pane = match self.view {
+                AppView::Mail => match self.mobile_pane() {
+                    MobilePane::Folders => self.folder_pane(cx),
+                    MobilePane::List => self.message_list(cx),
+                    MobilePane::Reader { .. } => self.reading_pane(window, cx),
+                },
+                AppView::Calendar => self.calendar_view(cx),
+            };
+            div()
                 .flex()
                 .flex_col()
                 .flex_1()
-                .min_w_0()
                 .min_h_0()
-                .child(self.toolbar(cx))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        .child(self.message_list(cx))
-                        .child(self.reading_pane(window, cx)),
-                )
-                .into_any_element(),
-            AppView::Calendar => self.calendar_view(cx),
-        };
-        let main = match self.view {
-            AppView::Mail => div()
+                .child(div().flex().flex_col().flex_1().min_h_0().child(pane))
+                .child(self.status_bar(&p))
+                .child(self.nav_rail(cx))
+        } else {
+            let content = match self.view {
+                AppView::Mail => div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(self.toolbar(cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .child(self.message_list(cx))
+                            .child(self.reading_pane(window, cx)),
+                    )
+                    .into_any_element(),
+                AppView::Calendar => self.calendar_view(cx),
+            };
+            let main = match self.view {
+                AppView::Mail => div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(self.folder_pane(cx))
+                    .child(content),
+                AppView::Calendar => div().flex().flex_row().flex_1().min_h_0().child(content),
+            };
+            div()
                 .flex()
                 .flex_row()
                 .flex_1()
-                .min_w_0()
                 .min_h_0()
-                .child(self.folder_pane(cx))
-                .child(content),
-            AppView::Calendar => div().flex().flex_row().flex_1().min_h_0().child(content),
+                .child(self.nav_rail(cx))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(main)
+                        .child(self.status_bar(&p)),
+                )
         };
+        // The browser already frames the page; a narrow web page skips the title bar.
+        let title_bar = !(self.narrow && cfg!(target_family = "wasm"));
         let mut root = div()
             .id("root")
             .track_focus(&self.focus_handle)
@@ -5708,24 +6130,8 @@ impl Render for RustbirdApp {
             .flex_col()
             .bg(p.surface)
             .text_color(p.fg)
-            .child(self.title_bar(cx))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.nav_rail(cx))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(main)
-                            .child(self.status_bar(&p)),
-                    ),
-            );
+            .when(title_bar, |d| d.child(self.title_bar(cx)))
+            .child(body);
         if self.compose.is_some() {
             root = root.child(self.compose_overlay(cx));
         } else if self.confirm_delete {
@@ -5738,6 +6144,9 @@ impl Render for RustbirdApp {
             root = root.child(self.settings_overlay(cx));
         } else if self.show_event_editor {
             root = root.child(self.event_editor_overlay(cx));
+        } else if self.show_cal_sheet {
+            let sidebar = self.cal_sidebar(cx);
+            root = root.child(self.overlay_shell("Calendars", 320.0, 600.0, cx, sidebar));
         } else if self.show_about {
             root = root.child(self.about_overlay(cx));
         }
