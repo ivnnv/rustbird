@@ -23,6 +23,7 @@ use std::net::TcpStream;
 
 pub mod caldav;
 pub mod oauth;
+pub mod rest;
 
 /// Stand-in for `native-tls` without the `native` feature: every handshake fails.
 #[cfg(not(feature = "native"))]

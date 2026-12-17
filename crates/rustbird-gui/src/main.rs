@@ -19,6 +19,8 @@ mod compose;
 mod demo_store;
 mod html_view;
 mod remote_images;
+#[cfg(target_family = "wasm")]
+mod web_mail;
 
 // GPUI Kit re-exports GPUI at its root; aliasing it as `gpui` keeps every
 // existing `gpui::` path (and GPUI macro output) resolving to Kit's GPUI.
@@ -43,6 +45,7 @@ use gpui_kit::component::{
     theme::{Theme, ThemeMode},
     ActiveTheme, Disableable, Icon, Sizable, TitleBar,
 };
+#[cfg(not(target_family = "wasm"))]
 use app::sync::{CalendarSync, SyncEvent, SyncOptions};
 use rustbird_calendar::{imip, CalendarEvent, CalendarStore, StoredCalendar};
 use rustbird_core::*;
@@ -269,8 +272,29 @@ enum ComposeAction {
     Later,
 }
 
+/// Account type chosen in the Add account form.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum FormProvider {
+    #[default]
+    Imap,
+    Gmail,
+    Graph,
+}
+
+impl FormProvider {
+    fn with_client_id(self, client_id: &str) -> MailProvider {
+        let client_id = client_id.trim().to_string();
+        match self {
+            FormProvider::Imap => MailProvider::Imap,
+            FormProvider::Gmail => MailProvider::Gmail { client_id },
+            FormProvider::Graph => MailProvider::Graph { client_id },
+        }
+    }
+}
+
 #[derive(Default)]
 struct AccountForm {
+    provider: FormProvider,
     email: String,
     name: String,
     imap_host: String,
@@ -347,7 +371,7 @@ fn sig_from_form(s: &str) -> Option<String> {
     }
 }
 
-/// `rustbird_app` with the store-taking calls bound to the in-memory demo store.
+/// `rustbird_app` with the store-taking calls bound to the in-memory store (Get Messages: `web_mail`).
 #[cfg(target_family = "wasm")]
 mod app {
     pub use ::rustbird_app::{accounts, AppError, AppResult};
@@ -355,18 +379,6 @@ mod app {
 
     pub mod sync {
         pub use ::rustbird_app::sync::*;
-        use super::{AppError, AppResult};
-        use rustbird_core::Account;
-
-        pub fn sync_accounts(
-            _store: &crate::Store,
-            _profile_dir: &std::path::Path,
-            _accounts: &[Account],
-            _opts: &SyncOptions,
-            _on_event: &mut dyn FnMut(&SyncEvent),
-        ) -> AppResult<SyncTotals> {
-            Err(AppError::Msg(super::NO_NETWORK.into()))
-        }
     }
 
     pub mod send {
@@ -751,7 +763,7 @@ impl FieldId {
             FieldId::SmtpHost => "mail.example.com:465",
             FieldId::PasswordEnv => "e.g. MYMAIL_PW (never stored)",
             FieldId::OauthClientId => {
-                "your Google client ID (blank = GOOGLE_OAUTH_CLIENT_ID env/.env)"
+                "your OAuth client ID (Google: blank = GOOGLE_OAUTH_CLIENT_ID env/.env)"
             }
             FieldId::OauthSecretEnv => "secret env var name (default GOOGLE_OAUTH_SECRET)",
             FieldId::ExcludeFolders => "[Gmail]/All Mail, Spam (comma-separated)",
@@ -1919,7 +1931,10 @@ impl RustbirdApp {
                     if was_sending {
                         self.compose = None;
                     }
-                    self.profile = Profile::load(&self.profile_dir);
+                    #[cfg(not(target_family = "wasm"))]
+                    {
+                        self.profile = Profile::load(&self.profile_dir);
+                    }
                     self.refresh_folders();
                     self.refresh_messages();
                 } else {
@@ -2009,6 +2024,13 @@ impl RustbirdApp {
         let dir = self.profile_dir.clone();
         let profile = self.profile.clone();
         let store = self.store.clone();
+        #[cfg(target_family = "wasm")]
+        wasm_bindgen_futures::spawn_local(async move {
+            let _ = &dir;
+            let (text, new_mail) = web_mail::sync_all(store, profile.accounts).await;
+            let _ = tx.send(PendingResult { text, new_mail, notify });
+        });
+        #[cfg(not(target_family = "wasm"))]
         spawn_bg(move || {
             let opts = SyncOptions {
                 calendar: CalendarSync::OAuthAccounts,
@@ -2111,6 +2133,26 @@ impl RustbirdApp {
                 }
             },
             ComposeAction::Send => {
+                #[cfg(target_family = "wasm")]
+                if !account.provider.is_imap() {
+                    if self.pending.is_some() {
+                        return;
+                    }
+                    let (tx, rx) = channel::<PendingResult>();
+                    let bcc: Vec<String> = msg.bcc.iter().map(|a| a.email.clone()).collect();
+                    let email = account.email.clone();
+                    wasm_bindgen_futures::spawn_local(async move {
+                        let text = match web_mail::send(account, raw, bcc).await {
+                            Ok(()) => format!("OK: Sent from {email}"),
+                            Err(e) => format!("ERR: {e}"),
+                        };
+                        let _ = tx.send(PendingResult { text, new_mail: Vec::new(), notify: false });
+                    });
+                    self.pending = Some(rx);
+                    self.pending_label = "Sending…".to_string();
+                    self.start_poll(cx);
+                    return;
+                }
                 if account.smtp.is_none() {
                     if let Some(c) = &mut self.compose {
                         c.error = "Account has no SMTP server configured. Add one in Account Settings, or Save Draft.".into();
@@ -2234,6 +2276,16 @@ impl RustbirdApp {
             self.account_form.error = "Enter a valid email address.".into();
             return;
         }
+        if f.provider != FormProvider::Imap {
+            if f.oauth_client_id.trim().is_empty() {
+                self.account_form.error = "Enter your OAuth client ID.".into();
+                return;
+            }
+            let provider = f.provider.with_client_id(&f.oauth_client_id);
+            let name = f.name.trim().to_string();
+            self.save_rest_account(provider, email, name);
+            return;
+        }
         let mut imap = server_from(
             &f.imap_host,
             &f.imap_user,
@@ -2322,14 +2374,81 @@ impl RustbirdApp {
             smtp,
             signature: sig_from_form(&f.signature),
             sync_exclude_folders: exclude_folders,
+            provider: MailProvider::Imap,
         };
         let id = self.profile.upsert_account(acc);
-        match self.profile.save(&self.profile_dir) {
-            Ok(()) => {
-                self.account_form.error.clear();
-                self.set_status(format!("Account {} saved", id));
-            }
-            Err(e) => self.account_form.error = format!("Save failed: {}", e),
+        self.save_profile_status(id);
+    }
+
+    fn save_profile_status(&mut self, id: String) {
+        // The browser build keeps accounts in memory only.
+        #[cfg(not(target_family = "wasm"))]
+        if let Err(e) = self.profile.save(&self.profile_dir) {
+            self.account_form.error = format!("Save failed: {}", e);
+            return;
+        }
+        self.account_form.error.clear();
+        self.set_status(format!("Account {} saved", id));
+    }
+
+    /// Add or update a Gmail API / Microsoft Graph account (no servers: the provider's REST API).
+    fn save_rest_account(&mut self, provider: MailProvider, email: String, name: String) {
+        // Same local part on another provider (ada@gmail.com, ada@outlook.com): keep both accounts.
+        let mut id = email.split('@').next().unwrap_or("account").to_string();
+        if self.profile.accounts.iter().any(|a| a.id == id && !a.email.eq_ignore_ascii_case(&email)) {
+            id = format!("{id}-{}", if matches!(provider, MailProvider::Gmail { .. }) { "gmail" } else { "outlook" });
+        }
+        let acc = Account {
+            id,
+            name: if name.is_empty() { email.clone() } else { name },
+            email,
+            imap: None,
+            pop3: None,
+            smtp: None,
+            signature: sig_from_form(&self.account_form.signature),
+            sync_exclude_folders: Vec::new(),
+            provider,
+        };
+        let id = self.profile.upsert_account(acc);
+        self.save_profile_status(id);
+    }
+
+    /// Gmail API / Microsoft Graph sign-in: the provider's popup in the browser build.
+    fn start_rest_signin(&mut self, cx: &mut Context<Self>) {
+        let f = &self.account_form;
+        let provider = f.provider.with_client_id(&f.oauth_client_id);
+        if provider.client_id().is_some_and(|c| c.is_empty()) {
+            self.account_form.error = "Enter your OAuth client ID.".into();
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let _ = cx;
+            self.account_form.error = format!(
+                "{} sign-in works in the browser build only for now (native sign-in for this provider is not implemented).",
+                provider.label()
+            );
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let hint = f.email.trim().to_string();
+            let name = f.name.trim().to_string();
+            self.account_form.error.clear();
+            self.set_status(format!("Signing in to {}… (complete it in the popup)", provider.label()));
+            cx.spawn(async move |this, cx| {
+                let result = web_mail::sign_in(&provider, &hint).await;
+                let _ = this.update(cx, |app, cx| {
+                    match result {
+                        Ok(email) => {
+                            app.save_rest_account(provider, email.clone(), name);
+                            app.set_status(format!("Signed in as {email}. Press Get Messages to sync."));
+                        }
+                        Err(e) => app.account_form.error = format!("Sign-in failed: {e}"),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
         }
     }
 
@@ -5376,7 +5495,12 @@ impl RustbirdApp {
                         },
                     )),
             );
+            let api = match &a.provider {
+                MailProvider::Imap => String::new(),
+                p => format!("{} (OAuth client {})", p.label(), p.client_id().unwrap_or_default()),
+            };
             for line in [
+                api,
                 srv("IMAP", &a.imap),
                 srv("POP3", &a.pop3),
                 srv("SMTP", &a.smtp),
@@ -5397,6 +5521,11 @@ impl RustbirdApp {
                     .text_color(p.fg)
                     .child("Add account"),
             )
+            .child(self.provider_picker(cx));
+        if self.account_form.provider != FormProvider::Imap {
+            return self.rest_account_form(body, cx);
+        }
+        body = body
             .child(self.field_row("Your name:", FieldId::AcctName, "acct-name", cx))
             .child(self.field_row("Email address:", FieldId::AcctEmail, "acct-email", cx))
             .child(self.field_row("IMAP server:", FieldId::ImapHost, "acct-imap-host", cx))
@@ -5530,6 +5659,67 @@ impl RustbirdApp {
             cx,
             body.into_any_element(),
         )
+    }
+
+    fn provider_picker(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let p = palette(cx);
+        let mut row = div().flex().flex_row().gap_1().when(self.narrow, |d| d.flex_wrap());
+        for (kind, id, label) in [
+            (FormProvider::Imap, "acct-kind-imap", "IMAP / POP3"),
+            (FormProvider::Gmail, "acct-kind-gmail", "Gmail API"),
+            (FormProvider::Graph, "acct-kind-graph", "Outlook (Microsoft Graph)"),
+        ] {
+            let active = self.account_form.provider == kind;
+            row = row.child(self.chip(id, label, active, cx, move |app, _cx| app.account_form.provider = kind));
+        }
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .child(div().w(px(if self.narrow { 64.0 } else { 120.0 })).text_sm().text_color(p.muted).child("Account type:"))
+            .child(row)
+            .into_any_element()
+    }
+
+    /// Add-account fields for Gmail API / Microsoft Graph: name, email, the user's OAuth client ID.
+    fn rest_account_form(&self, body: gpui::Div, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let p = palette(cx);
+        let gmail = self.account_form.provider == FormProvider::Gmail;
+        let mut body = body
+            .child(self.field_row("Your name:", FieldId::AcctName, "acct-name", cx))
+            .child(self.field_row("Email address:", FieldId::AcctEmail, "acct-email", cx))
+            .child(self.field_row("OAuth client ID:", FieldId::OauthClientId, "acct-oauth-id", cx));
+        if !self.account_form.error.is_empty() {
+            body = body.child(
+                div()
+                    .rounded_md()
+                    .bg(p.danger_bg)
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .text_sm()
+                    .text_color(p.danger)
+                    .child(self.account_form.error.clone()),
+            );
+        }
+        let sign_in = if gmail { "Sign in with Google…" } else { "Sign in with Microsoft…" };
+        let help = if gmail {
+            "Uses your own Google Cloud OAuth client (Web application) with the Gmail API enabled. Access tokens last one hour and stay in this tab's memory: sign in again when Get Messages asks."
+        } else {
+            "Uses your own Microsoft Entra app (single-page application, personal accounts). Tokens stay in this tab's memory and refresh silently for 24 hours."
+        };
+        body = body
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .when(self.narrow, |d| d.flex_wrap())
+                    .child(self.button("acct-rest-signin", sign_in, BtnStyle::Primary, true, cx, |app, cx| app.start_rest_signin(cx)))
+                    .child(self.button("acct-add", "Add / Save account", BtnStyle::Normal, true, cx, |app, _cx| app.add_account_from_form())),
+            )
+            .child(div().text_xs().text_color(p.muted).child(help));
+        self.overlay_shell("Account Settings", 720.0, 720.0, cx, body.into_any_element())
     }
 
     fn addressbook_overlay(&self, cx: &mut Context<Self>) -> gpui::AnyElement {

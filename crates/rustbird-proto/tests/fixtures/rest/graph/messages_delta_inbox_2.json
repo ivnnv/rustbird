@@ -1,0 +1,17 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#Collection(message)",
+  "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/mailFolders/AQMkADAwATM0MDAAMS1inbox/messages/delta?$deltatoken=INBOXD1",
+  "value": [
+    {
+      "@odata.type": "#microsoft.graph.message",
+      "@odata.etag": "W/\"CQAAABYAAABAAMkAGg2\"",
+      "id": "AAMkAGg2",
+      "isRead": true,
+      "isDraft": false,
+      "parentFolderId": "AQMkADAwATM0MDAAMS1inbox",
+      "flag": {
+        "flagStatus": "flagged"
+      }
+    }
+  ]
+}

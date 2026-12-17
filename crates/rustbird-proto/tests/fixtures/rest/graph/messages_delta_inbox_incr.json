@@ -1,0 +1,33 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#Collection(message)",
+  "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/mailFolders/AQMkADAwATM0MDAAMS1inbox/messages/delta?$deltatoken=INBOXD2",
+  "value": [
+    {
+      "@odata.type": "#microsoft.graph.message",
+      "id": "AAMkAGg1",
+      "isRead": true,
+      "parentFolderId": "AQMkADAwATM0MDAAMS1inbox",
+      "flag": {
+        "flagStatus": "flagged"
+      }
+    },
+    {
+      "@odata.type": "#microsoft.graph.message",
+      "id": "AAMkAGg2",
+      "@removed": {
+        "reason": "deleted"
+      }
+    },
+    {
+      "@odata.type": "#microsoft.graph.message",
+      "@odata.etag": "W/\"CQAAABYAAABAAMkAGg4\"",
+      "id": "AAMkAGg4",
+      "isRead": false,
+      "isDraft": false,
+      "parentFolderId": "AQMkADAwATM0MDAAMS1inbox",
+      "flag": {
+        "flagStatus": "notFlagged"
+      }
+    }
+  ]
+}

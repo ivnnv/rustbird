@@ -571,6 +571,44 @@ pub struct Account {
     /// remote name or its leaf; a trailing `*` makes it a prefix pattern.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sync_exclude_folders: Vec<String>,
+    /// How mail is reached: IMAP/POP3/SMTP servers above, or a provider's REST API.
+    #[serde(default, skip_serializing_if = "MailProvider::is_imap")]
+    pub provider: MailProvider,
+}
+
+/// Mail access protocol of an account. The REST kinds carry the user's own OAuth client ID.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MailProvider {
+    /// IMAP/POP3 + SMTP, as configured in the account's servers.
+    #[default]
+    Imap,
+    /// Gmail API (`gmail.googleapis.com`).
+    Gmail { client_id: String },
+    /// Microsoft Graph mail (`graph.microsoft.com`).
+    Graph { client_id: String },
+}
+
+impl MailProvider {
+    pub fn is_imap(&self) -> bool {
+        matches!(self, MailProvider::Imap)
+    }
+
+    /// OAuth client ID of a REST provider.
+    pub fn client_id(&self) -> Option<&str> {
+        match self {
+            MailProvider::Imap => None,
+            MailProvider::Gmail { client_id } | MailProvider::Graph { client_id } => Some(client_id),
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            MailProvider::Imap => "IMAP",
+            MailProvider::Gmail { .. } => "Gmail API",
+            MailProvider::Graph { .. } => "Microsoft Graph",
+        }
+    }
 }
 
 impl Account {
@@ -1254,7 +1292,22 @@ mod tests {
             smtp: None,
             signature: None,
             sync_exclude_folders: vec![],
+            provider: MailProvider::Imap,
         }
+    }
+
+    #[test]
+    fn provider_kind_serializes_only_for_rest_accounts() {
+        let mut acc = bare_account("a", "a@gmail.com", true, false);
+        let json = serde_json::to_string(&acc).unwrap();
+        assert!(!json.contains("provider"), "IMAP accounts keep the old accounts.json shape");
+        acc.provider = MailProvider::Gmail { client_id: "123.apps.googleusercontent.com".into() };
+        let json = serde_json::to_string(&acc).unwrap();
+        assert!(json.contains(r#""provider":{"gmail":{"client_id":"123.apps.googleusercontent.com"}}"#));
+        let back: Account = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.provider.client_id(), Some("123.apps.googleusercontent.com"));
+        let old: Account = serde_json::from_str(r#"{"id":"x","name":"x","email":"x@y"}"#).unwrap();
+        assert!(old.provider.is_imap());
     }
 
     #[test]

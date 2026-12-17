@@ -1,0 +1,10 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#users('ada.rustbird%40outlook.com')/mailFolders/$entity",
+  "id": "AQMkADAwATM0MDAAMS1deleted",
+  "displayName": "Deleted Items",
+  "parentFolderId": "AQMkADAwATM0MDAAMS1root",
+  "childFolderCount": 0,
+  "unreadItemCount": 0,
+  "totalItemCount": 0,
+  "isHidden": false
+}

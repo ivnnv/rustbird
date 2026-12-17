@@ -161,6 +161,9 @@ pub fn sync_accounts(
     let junk = junk_filter_enabled(profile_dir).then_some((&junk_filter, &whitelist));
     let mut totals = SyncTotals::default();
     for acc in accounts {
+        if !acc.provider.is_imap() {
+            return Err(crate::rest_unsupported(acc));
+        }
         let _lock = lock_account(profile_dir, &acc.id)?;
         let mut mail = |protocol: MailProtocol, (new, junked): (usize, usize)| {
             totals.new += new;

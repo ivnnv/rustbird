@@ -469,6 +469,7 @@ fn account_cmd(ctx: &Ctx, args: &Args) -> CliResult<()> {
                 smtp,
                 signature: args.opt("signature").map(|s| s.to_string()),
                 sync_exclude_folders: exclude_folders,
+                provider: MailProvider::Imap,
             };
             let id = p.upsert_account(acc);
             ctx.save_profile(&p)?;

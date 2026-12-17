@@ -20,6 +20,7 @@
 //! through callbacks / return values, never stdout.
 
 pub mod accounts;
+pub mod remote;
 pub mod send;
 pub mod sync;
 
@@ -65,3 +66,12 @@ impl From<std::io::Error> for AppError {
 }
 
 pub type AppResult<T> = Result<T, AppError>;
+
+/// Native builds have no sign-in for the REST providers yet.
+pub(crate) fn rest_unsupported(account: &rustbird_core::Account) -> AppError {
+    AppError::Msg(format!(
+        "account {} uses the {}: it works in the browser build only for now (native sign-in for this provider is not implemented)",
+        account.id,
+        account.provider.label()
+    ))
+}

@@ -1,0 +1,13 @@
+{
+  "id": "m4",
+  "threadId": "t4",
+  "labelIds": [
+    "UNREAD",
+    "INBOX"
+  ],
+  "snippet": "New this week: Gmail and Outlook over REST.\r\n",
+  "sizeEstimate": 306,
+  "historyId": "1000",
+  "internalDate": "1765954800000",
+  "raw": "RnJvbTogUnVzdGJpcmQgV2Vla2x5IDx3ZWVrbHlAcnVzdGJpcmQuZXhhbXBsZT4NClRvOiBBZGEgTG92ZWxhY2UgPGFkYS5ydXN0YmlyZEBnbWFpbC5jb20-DQpTdWJqZWN0OiBJc3N1ZSAyOiBSRVNUIGFkYXB0ZXJzDQpEYXRlOiBUaHUsIDE3IERlYyAyMDI2IDA3OjAwOjAwICswMDAwDQpNZXNzYWdlLUlEOiA8bTRAcnVzdGJpcmQuZXhhbXBsZT4NCk1JTUUtVmVyc2lvbjogMS4wDQpDb250ZW50LVR5cGU6IHRleHQvcGxhaW47IGNoYXJzZXQ9dXRmLTgNCg0KTmV3IHRoaXMgd2VlazogR21haWwgYW5kIE91dGxvb2sgb3ZlciBSRVNULg0K"
+}

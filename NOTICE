@@ -56,6 +56,12 @@ under MPL-2.0, and the mapping is:
                                                     commands map to mailnews subsystems
   crates/rustbird-cli/src/tui.rs,
   crates/rustbird-gui/src/main.rs                   XUL mail tab / jsaccount/
+  crates/rustbird-proto/src/rest/mod.rs, graph.rs,
+  crates/rustbird-app/src/remote.rs                 comm-central rust/graph_xpcom (Graph
+                                                    folder and message delta sync, send
+                                                    with Bcc) and rust/ms_graph_tb (Graph
+                                                    field names); not mailnews/, same
+                                                    MPL-2.0 Thunderbird source tree
 
 Everything else (rustbird-calendar, rustbird-mcp, the CalDAV and OAuth
 clients in rustbird-proto, the HTML tokenizer in rustbird-mime, the

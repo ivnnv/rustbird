@@ -1,0 +1,13 @@
+{
+  "id": "m2",
+  "threadId": "t2",
+  "labelIds": [
+    "INBOX",
+    "IMPORTANT"
+  ],
+  "snippet": "One message, two labels, two folders.\r\n",
+  "sizeEstimate": 290,
+  "historyId": "1000",
+  "internalDate": "1765816800000",
+  "raw": "RnJvbTogR3JhY2UgSG9wcGVyIDxncmFjZUBjb2JvbC5leGFtcGxlPg0KVG86IEFkYSBMb3ZlbGFjZSA8YWRhLnJ1c3RiaXJkQGdtYWlsLmNvbT4NClN1YmplY3Q6IExhYmVscyBhcmUgZm9sZGVycyBub3cNCkRhdGU6IFR1ZSwgMTUgRGVjIDIwMjYgMTY6NDA6MDAgKzAwMDANCk1lc3NhZ2UtSUQ6IDxtMkBjb2JvbC5leGFtcGxlPg0KTUlNRS1WZXJzaW9uOiAxLjANCkNvbnRlbnQtVHlwZTogdGV4dC9wbGFpbjsgY2hhcnNldD11dGYtOA0KDQpPbmUgbWVzc2FnZSwgdHdvIGxhYmVscywgdHdvIGZvbGRlcnMuDQo="
+}

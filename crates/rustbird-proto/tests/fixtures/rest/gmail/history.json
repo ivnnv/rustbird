@@ -1,0 +1,93 @@
+{
+  "history": [
+    {
+      "id": "1001",
+      "messages": [
+        {
+          "id": "m4",
+          "threadId": "t4"
+        }
+      ],
+      "messagesAdded": [
+        {
+          "message": {
+            "id": "m4",
+            "threadId": "t4",
+            "labelIds": [
+              "UNREAD",
+              "INBOX"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "1002",
+      "messages": [
+        {
+          "id": "m1",
+          "threadId": "t1"
+        }
+      ],
+      "labelsRemoved": [
+        {
+          "message": {
+            "id": "m1",
+            "threadId": "t1",
+            "labelIds": [
+              "INBOX",
+              "Label_7",
+              "CATEGORY_PERSONAL"
+            ]
+          },
+          "labelIds": [
+            "UNREAD"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "1003",
+      "messages": [
+        {
+          "id": "m2",
+          "threadId": "t2"
+        }
+      ],
+      "labelsAdded": [
+        {
+          "message": {
+            "id": "m2",
+            "threadId": "t2",
+            "labelIds": [
+              "STARRED",
+              "INBOX",
+              "IMPORTANT"
+            ]
+          },
+          "labelIds": [
+            "STARRED"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "1004",
+      "messages": [
+        {
+          "id": "m3",
+          "threadId": "t3"
+        }
+      ],
+      "messagesDeleted": [
+        {
+          "message": {
+            "id": "m3",
+            "threadId": "t3"
+          }
+        }
+      ]
+    }
+  ],
+  "historyId": "1004"
+}

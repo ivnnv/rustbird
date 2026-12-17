@@ -1,0 +1,42 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#Collection(mailFolder)",
+  "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/mailFolders/delta?$skiptoken=FOLDERS2",
+  "value": [
+    {
+      "id": "AQMkADAwATM0MDAAMS1inbox",
+      "displayName": "Inbox",
+      "parentFolderId": "AQMkADAwATM0MDAAMS1root",
+      "childFolderCount": 0,
+      "unreadItemCount": 0,
+      "totalItemCount": 0,
+      "isHidden": false
+    },
+    {
+      "id": "AQMkADAwATM0MDAAMS1sent",
+      "displayName": "Sent Items",
+      "parentFolderId": "AQMkADAwATM0MDAAMS1root",
+      "childFolderCount": 0,
+      "unreadItemCount": 0,
+      "totalItemCount": 0,
+      "isHidden": false
+    },
+    {
+      "id": "AQMkADAwATM0MDAAMS1drafts",
+      "displayName": "Drafts",
+      "parentFolderId": "AQMkADAwATM0MDAAMS1root",
+      "childFolderCount": 0,
+      "unreadItemCount": 0,
+      "totalItemCount": 0,
+      "isHidden": false
+    },
+    {
+      "id": "AQMkADAwATM0MDAAMS1deleted",
+      "displayName": "Deleted Items",
+      "parentFolderId": "AQMkADAwATM0MDAAMS1root",
+      "childFolderCount": 0,
+      "unreadItemCount": 0,
+      "totalItemCount": 0,
+      "isHidden": false
+    }
+  ]
+}

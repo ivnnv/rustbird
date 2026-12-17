@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Rustbird sign-in</title></head>
+<body>
+  <p>Signing in to Rustbird…</p>
+  <script>
+    const params = location.hash.length > 1 ? location.hash.slice(1) : location.search.slice(1);
+    const state = new URLSearchParams(params).get('state');
+    new BroadcastChannel('rustbird-oauth').postMessage({ state, params });
+    history.replaceState(null, '', location.pathname);
+    window.close();
+  </script>
+</body>
+</html>

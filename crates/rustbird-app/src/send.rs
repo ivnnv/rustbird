@@ -43,6 +43,9 @@ pub fn send_message(
     msg: &ComposeMessage,
     raw: &[u8],
 ) -> AppResult<Sent> {
+    if !account.provider.is_imap() {
+        return Err(crate::rest_unsupported(account));
+    }
     let Some(smtp) = &account.smtp else {
         return Err(AppError::Msg(
             "account has no SMTP server configured".into(),

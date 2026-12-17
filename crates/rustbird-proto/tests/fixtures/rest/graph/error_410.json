@@ -1,0 +1,11 @@
+{
+  "error": {
+    "code": "SyncStateNotFound",
+    "message": "The sync state generation is not found.",
+    "innerError": {
+      "code": "syncStateNotFound",
+      "date": "2026-12-17T10:00:00",
+      "request-id": "7c8a6a3e-0000-0000-0000-000000000001"
+    }
+  }
+}

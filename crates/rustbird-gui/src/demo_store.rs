@@ -1,5 +1,7 @@
-//! In-memory mailbox with the Store methods the GUI calls, seeded with demo mail (browser build).
+//! In-memory mailbox with the Store methods the GUI calls (browser build): demo mail until a
+//! Gmail API or Microsoft Graph account syncs into it.
 
+use rustbird_app::remote::{LocalMirror, LocalOp};
 use rustbird_core::*;
 use rustbird_store::{StoreError, StoreResult};
 use std::path::{Path, PathBuf};
@@ -10,12 +12,16 @@ struct Entry {
     id: String,
     flags: Flags,
     raw: Arc<[u8]>,
+    /// (account id, provider message id) of mail synced from a REST account.
+    remote: Option<(String, String)>,
 }
 
 #[derive(Clone)]
 pub struct Store {
     mail: Arc<Mutex<Vec<Entry>>>,
     folders: Arc<Mutex<Vec<String>>>,
+    /// Local changes to REST mail, per account, waiting to be pushed.
+    ops: Arc<Mutex<Vec<(String, LocalOp)>>>,
 }
 
 const FOLDERS: [&str; 7] = [
@@ -33,6 +39,7 @@ impl Store {
         let store = Store {
             mail: Arc::default(),
             folders: Arc::new(Mutex::new(FOLDERS.iter().map(|f| f.to_string()).collect())),
+            ops: Arc::default(),
         };
         for (i, (folder, unread, raw)) in demo_messages().into_iter().enumerate() {
             let flags = if unread { Flags::default() } else { Flags::SEEN };
@@ -42,7 +49,7 @@ impl Store {
     }
 
     fn push(&self, folder: &str, id: String, flags: Flags, raw: Vec<u8>) {
-        self.mail.lock().unwrap().push(Entry { folder: folder.to_string(), id, flags, raw: raw.into() });
+        self.mail.lock().unwrap().push(Entry { folder: folder.to_string(), id, flags, raw: raw.into(), remote: None });
     }
 
     pub fn add_message(&self, folder: &str, raw: &[u8], flags: Flags) -> String {
@@ -130,31 +137,85 @@ impl Store {
     }
 
     pub fn toggle_flags(&self, folder: &str, id: &str, mask: Flags) -> StoreResult<Flags> {
-        self.with(folder, id, |e| {
+        let flags = self.with(folder, id, |e| {
             e.flags.toggle(mask);
             e.flags
-        })
+        })?;
+        self.flags_changed(folder, id, mask, flags);
+        Ok(flags)
     }
 
     pub fn add_flags(&self, folder: &str, id: &str, mask: Flags) -> StoreResult<Flags> {
-        self.with(folder, id, |e| {
+        let flags = self.with(folder, id, |e| {
             e.flags.insert(mask);
             e.flags
-        })
+        })?;
+        self.flags_changed(folder, id, mask, flags);
+        Ok(flags)
+    }
+
+    /// Mirror a flag change onto the other label copies of REST mail and queue it for the server.
+    fn flags_changed(&self, folder: &str, id: &str, mask: Flags, flags: Flags) {
+        let Ok(Some((acct, rid))) = self.with(folder, id, |e| e.remote.clone()) else { return };
+        for e in self.mail.lock().unwrap().iter_mut() {
+            if e.remote.as_ref().is_some_and(|(a, r)| a == &acct && r == &rid) {
+                e.flags = Flags((e.flags.0 & !mask.0) | (flags.0 & mask.0));
+            }
+        }
+        let (mut add, mut remove) = (Flags::default(), Flags::default());
+        for bit in [Flags::SEEN, Flags::FLAGGED] {
+            if mask.contains(bit) {
+                if flags.contains(bit) { add.insert(bit) } else { remove.insert(bit) }
+            }
+        }
+        self.queue(acct, LocalOp::Flags { id: rid, add, remove });
+    }
+
+    fn queue(&self, account: String, op: LocalOp) {
+        self.ops.lock().unwrap().push((account, op));
+        crate::web_mail::push_soon(self.clone());
     }
 
     pub fn move_message(&self, from: &str, id: &str, to: &str) -> StoreResult<()> {
         self.create_folder(to)?;
-        self.with(from, id, |e| e.folder = to.to_string())
+        let remote = self.with(from, id, |e| {
+            e.folder = to.to_string();
+            e.remote.clone()
+        })?;
+        if let Some((acct, rid)) = remote {
+            self.queue(acct, LocalOp::Move { id: rid, from: from.to_string(), to: to.to_string() });
+        }
+        Ok(())
     }
 
     pub fn delete_message(&self, folder: &str, id: &str) -> StoreResult<()> {
         if folder.eq_ignore_ascii_case(FOLDER_TRASH) {
+            let remote = self.with(folder, id, |e| e.remote.clone())?;
             self.mail.lock().unwrap().retain(|e| !(e.folder.eq_ignore_ascii_case(folder) && e.id == id));
+            if let Some((acct, rid)) = remote {
+                self.queue(acct, LocalOp::Delete { id: rid, folder: folder.to_string() });
+            }
             Ok(())
         } else {
             self.move_message(folder, id, FOLDER_TRASH)
         }
+    }
+
+    /// Drop the seeded demo mail (once a real account has synced).
+    pub fn drop_demo(&self) {
+        self.mail.lock().unwrap().retain(|e| !e.id.starts_with("demo"));
+    }
+
+    /// Accounts with local changes waiting to be pushed.
+    pub fn accounts_with_ops(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.ops.lock().unwrap().iter().map(|(a, _)| a.clone()).collect();
+        out.dedup();
+        out
+    }
+
+    /// The part of the store that mirrors REST account `account`.
+    pub fn mirror(&self, account: &str) -> AccountMirror {
+        AccountMirror { store: self.clone(), account: account.to_string() }
     }
 
     pub fn mark_junk(&self, _profile_dir: &Path, folder: &str, id: &str) -> StoreResult<(u32, u32)> {
@@ -171,6 +232,71 @@ impl Store {
 
     pub fn export_mbox(&self, _folder: &str) -> StoreResult<Vec<u8>> {
         Err(StoreError::Invalid("export is not available in the browser demo".into()))
+    }
+}
+
+pub struct AccountMirror {
+    store: Store,
+    account: String,
+}
+
+impl AccountMirror {
+    fn is(&self, e: &Entry, id: &str) -> bool {
+        e.remote.as_ref().is_some_and(|(a, r)| a == &self.account && r == id)
+    }
+}
+
+impl LocalMirror for AccountMirror {
+    fn folders_of(&self, id: &str) -> Vec<String> {
+        self.store.mail.lock().unwrap().iter().filter(|e| self.is(e, id)).map(|e| e.folder.clone()).collect()
+    }
+
+    fn ensure_folder(&self, name: &str) {
+        let _ = self.store.create_folder(name);
+    }
+
+    fn insert(&self, folder: &str, id: &str, raw: &[u8], flags: Flags) {
+        let local = format!("{}:{}", self.account, id);
+        let remote = Some((self.account.clone(), id.to_string()));
+        self.store.mail.lock().unwrap().push(Entry { folder: folder.to_string(), id: local, flags, raw: raw.into(), remote });
+    }
+
+    fn copy(&self, id: &str, from: &str, to: &str) {
+        let mut mail = self.store.mail.lock().unwrap();
+        let Some(e) = mail.iter().find(|e| self.is(e, id) && e.folder == from) else { return };
+        let copy = Entry { folder: to.to_string(), id: e.id.clone(), flags: e.flags, raw: e.raw.clone(), remote: e.remote.clone() };
+        mail.push(copy);
+    }
+
+    fn remove(&self, folder: &str, id: &str) {
+        self.store.mail.lock().unwrap().retain(|e| !(self.is(e, id) && e.folder.eq_ignore_ascii_case(folder)));
+    }
+
+    fn set_flags(&self, id: &str, flags: Flags) {
+        for e in self.store.mail.lock().unwrap().iter_mut().filter(|e| self.is(e, id)) {
+            e.flags = flags;
+        }
+    }
+
+    fn ids(&self) -> Vec<String> {
+        let mail = self.store.mail.lock().unwrap();
+        let mut ids: Vec<String> = mail.iter().filter_map(|e| e.remote.as_ref().filter(|(a, _)| a == &self.account).map(|(_, r)| r.clone())).collect();
+        ids.dedup();
+        ids
+    }
+
+    fn take_ops(&self) -> Vec<LocalOp> {
+        let mut all = self.store.ops.lock().unwrap();
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *all).into_iter().partition(|(a, _)| a == &self.account);
+        *all = rest;
+        mine.into_iter().map(|(_, op)| op).collect()
+    }
+
+    fn requeue(&self, ops: Vec<LocalOp>) {
+        let mut all = self.store.ops.lock().unwrap();
+        let mut ops: Vec<_> = ops.into_iter().map(|op| (self.account.clone(), op)).collect();
+        ops.append(&mut all);
+        *all = ops;
     }
 }
 

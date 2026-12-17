@@ -1,0 +1,12 @@
+{
+  "id": "m3",
+  "threadId": "t3",
+  "labelIds": [
+    "SENT"
+  ],
+  "snippet": "Glad to hear it.\r\n",
+  "sizeEstimate": 285,
+  "historyId": "1000",
+  "internalDate": "1765879320000",
+  "raw": "RnJvbTogQWRhIExvdmVsYWNlIDxhZGEucnVzdGJpcmRAZ21haWwuY29tPg0KVG86IENoYXJsZXMgQmFiYmFnZSA8Y2hhcmxlc0BkaWZmZXJlbmNlLmV4YW1wbGU-DQpTdWJqZWN0OiBSZTogR21haWwgQVBJOiBlbmdpbmUgc3RhdHVzDQpEYXRlOiBXZWQsIDE2IERlYyAyMDI2IDEwOjAyOjAwICswMDAwDQpNZXNzYWdlLUlEOiA8bTNAZ21haWwuZXhhbXBsZT4NCk1JTUUtVmVyc2lvbjogMS4wDQpDb250ZW50LVR5cGU6IHRleHQvcGxhaW47IGNoYXJzZXQ9dXRmLTgNCg0KR2xhZCB0byBoZWFyIGl0Lg0K"
+}

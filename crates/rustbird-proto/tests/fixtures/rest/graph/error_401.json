@@ -1,0 +1,11 @@
+{
+  "error": {
+    "code": "InvalidAuthenticationToken",
+    "message": "Lifetime validation failed, the token is expired.",
+    "innerError": {
+      "date": "2026-12-17T10:00:00",
+      "request-id": "7c8a6a3e-0000-0000-0000-000000000000",
+      "client-request-id": "7c8a6a3e-0000-0000-0000-000000000000"
+    }
+  }
+}

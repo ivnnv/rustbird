@@ -1,0 +1,8 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#users('ada.rustbird%40outlook.com')/messages/$entity",
+  "@odata.type": "#microsoft.graph.message",
+  "id": "AAMkAGg9",
+  "isDraft": true,
+  "isRead": true,
+  "parentFolderId": "AQMkADAwATM0MDAAMS1drafts"
+}
