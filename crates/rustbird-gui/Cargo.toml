@@ -32,7 +32,7 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 web-time = "1"
 js-sys = "0.3"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["Headers", "Request", "RequestInit", "Response", "Window"] }
+web-sys = { version = "0.3", features = ["AbortSignal", "Headers", "Request", "RequestInit", "Response", "Window"] }
 
 [features]
 # In-process UI driver for screenshots/automation (debug builds only):

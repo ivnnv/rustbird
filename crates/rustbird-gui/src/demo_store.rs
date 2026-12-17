@@ -178,10 +178,17 @@ impl Store {
 
     pub fn move_message(&self, from: &str, id: &str, to: &str) -> StoreResult<()> {
         self.create_folder(to)?;
+        // Gmail mail can already sit in `to` under another label: drop the source copy then.
+        let dup = !from.eq_ignore_ascii_case(to) && self.with(to, id, |_| ()).is_ok();
         let remote = self.with(from, id, |e| {
-            e.folder = to.to_string();
+            if !dup {
+                e.folder = to.to_string();
+            }
             e.remote.clone()
         })?;
+        if dup {
+            self.mail.lock().unwrap().retain(|e| !(e.folder.eq_ignore_ascii_case(from) && e.id == id));
+        }
         if let Some((acct, rid)) = remote {
             self.queue(acct, LocalOp::Move { id: rid, from: from.to_string(), to: to.to_string() });
         }
@@ -203,7 +210,7 @@ impl Store {
 
     /// Drop the seeded demo mail (once a real account has synced).
     pub fn drop_demo(&self) {
-        self.mail.lock().unwrap().retain(|e| !e.id.starts_with("demo"));
+        self.mail.lock().unwrap().retain(|e| e.remote.is_some() || !e.id.starts_with("demo"));
     }
 
     /// Accounts with local changes waiting to be pushed.

@@ -299,9 +299,17 @@ impl<H: HttpClient> RemoteMailbox for Graph<H> {
         let recipients: Vec<_> = bcc.iter().map(|a| serde_json::json!({ "emailAddress": { "address": a } })).collect();
         let patch = serde_json::json!({ "bccRecipients": recipients });
         let msg = self.url(&format!("messages/{}", pct(&draft.id)));
-        execute(&self.http, self.req("PATCH", msg.clone()).json(&patch)).await?;
-        execute(&self.http, self.req("POST", format!("{msg}/send"))).await?;
-        Ok(())
+        let err = match execute(&self.http, self.req("PATCH", msg.clone()).json(&patch)).await {
+            Err(e) => e,
+            Ok(_) => match execute(&self.http, self.req("POST", format!("{msg}/send"))).await {
+                Ok(_) => return Ok(()),
+                // A network error may still have sent it: keep the draft.
+                Err(e @ RestError::Transport(_)) => return Err(e),
+                Err(e) => e,
+            },
+        };
+        let _ = execute(&self.http, self.req("DELETE", msg)).await;
+        Err(err)
     }
 }
 
@@ -496,6 +504,16 @@ mod tests {
         );
         let patch = String::from_utf8(g.http.requests.borrow()[1].body.clone()).unwrap();
         assert_eq!(patch, r#"{"bccRecipients":[{"emailAddress":{"address":"hidden@x.example"}}]}"#);
+    }
+
+    #[test]
+    fn send_with_bcc_deletes_the_draft_when_send_fails() {
+        let g = graph(&[(201, fx!("create_message.json")), (200, "{}"), (500, "{}"), (204, "")]);
+        assert!(matches!(block_on(g.send(b"x", &["h@x.example".into()])), Err(RestError::Http { status: 500, .. })));
+        assert_eq!(g.http.urls()[3], "DELETE https://mock.test/v1.0/me/messages/AAMkAGg9");
+        let g = graph(&[(201, fx!("create_message.json")), (200, "{}")]);
+        assert!(matches!(block_on(g.send(b"x", &["h@x.example".into()])), Err(RestError::Transport(_))));
+        assert_eq!(g.http.urls().len(), 3, "a network error on send keeps the draft");
     }
 
     #[test]

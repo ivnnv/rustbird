@@ -107,12 +107,14 @@ pub async fn sync_remote<P: RemoteMailbox, M: LocalMirror>(
     for f in &st.folders {
         m.ensure_folder(&f.name);
     }
-    let mut full = st.state.cursors.is_empty();
-    let changes = match p.changes(&st.folders, &mut st.state, window).await {
+    // Cursors advance only once every change below has been applied.
+    let mut next = st.state.clone();
+    let mut full = next.cursors.is_empty();
+    let changes = match p.changes(&st.folders, &mut next, window).await {
         Err(RestError::CursorExpired) => {
-            st.state = SyncState::default();
+            next = SyncState::default();
             full = true;
-            p.changes(&st.folders, &mut st.state, window).await?
+            p.changes(&st.folders, &mut next, window).await?
         }
         r => r?,
     };
@@ -143,6 +145,7 @@ pub async fn sync_remote<P: RemoteMailbox, M: LocalMirror>(
             m.remove(&f, id);
         }
     }
+    st.state = next;
     Ok(new)
 }
 
@@ -207,6 +210,7 @@ mod tests {
     struct Fake {
         changes: RefCell<Vec<RestResult<Vec<Change>>>>,
         calls: RefCell<Vec<String>>,
+        fail_fetch: std::cell::Cell<bool>,
     }
 
     fn st(folders: &[&str], flags: Flags) -> Option<MessageState> {
@@ -230,6 +234,9 @@ mod tests {
         }
         async fn fetch(&self, id: &str) -> RestResult<Fetched> {
             self.calls.borrow_mut().push(format!("fetch {id}"));
+            if self.fail_fetch.take() {
+                return Err(RestError::Decode("boom".into()));
+            }
             Ok(Fetched { raw: format!("Subject: {id}\r\n\r\n").into_bytes(), state: st(&["IN", "L1", "UNREAD"], Flags::default()) })
         }
         async fn set_flags(&self, id: &str, add: Flags, remove: Flags) -> RestResult<()> {
@@ -346,6 +353,21 @@ mod tests {
         block_on(sync_remote(&p, &m, &mut s, &window())).unwrap();
         block_on(sync_remote(&p, &m, &mut s, &window())).unwrap();
         assert_eq!(rows(&m), [("Inbox".into(), "m2".into(), Flags::SEEN.0)]);
+    }
+
+    #[test]
+    fn failed_fetch_keeps_cursors_so_the_next_sync_redelivers() {
+        let p = Fake::default();
+        let up = || Ok(vec![Change::Upsert { id: "m1".into(), state: None }]);
+        p.changes.borrow_mut().extend([up(), up()]);
+        p.fail_fetch.set(true);
+        let m = Mirror::default();
+        let mut s = RemoteSync::default();
+        assert!(block_on(sync_remote(&p, &m, &mut s, &window())).is_err());
+        assert_eq!(s.state, SyncState::default());
+        assert_eq!(block_on(sync_remote(&p, &m, &mut s, &window())), Ok(1));
+        assert_eq!(s.state.cursors.len(), 1);
+        assert_eq!(rows(&m).len(), 2);
     }
 
     #[test]

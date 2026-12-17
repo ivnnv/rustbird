@@ -23,6 +23,7 @@ thread_local! {
     static SYNC: RefCell<HashMap<String, RemoteSync>> = RefCell::default();
     static ACCOUNTS: RefCell<Vec<Account>> = RefCell::default();
     static PUSHING: Cell<bool> = const { Cell::new(false) };
+    static PUSH_AGAIN: Cell<bool> = const { Cell::new(false) };
 }
 
 struct FetchHttp;
@@ -37,6 +38,8 @@ impl HttpClient for FetchHttp {
             headers.set(k, v).map_err(err)?;
         }
         init.set_headers(&headers);
+        // Covers the request and reading the body.
+        init.set_signal(Some(&web_sys::AbortSignal::timeout_with_u32(60_000)));
         if !req.body.is_empty() {
             init.set_body(&js_sys::Uint8Array::from(req.body.as_slice()));
         }
@@ -170,16 +173,23 @@ pub async fn send(acc: Account, raw: Vec<u8>, bcc: Vec<String>) -> Result<(), St
 /// Push queued local changes (read, star, move, delete) shortly after they happen.
 pub fn push_soon(store: Store) {
     if PUSHING.with(|p| p.replace(true)) {
+        PUSH_AGAIN.with(|a| a.set(true));
         return;
     }
     wasm_bindgen_futures::spawn_local(async move {
-        for id in store.accounts_with_ops() {
-            let Some(acc) = ACCOUNTS.with(|a| a.borrow().iter().find(|a| a.id == id).cloned()) else { continue };
-            let Some(st) = SYNC.with(|s| s.borrow().get(&id).cloned()) else { continue };
-            let Ok((k, t)) = token(&acc).await else { continue };
-            let mirror = store.mirror(&id);
-            // Failures stay queued for the next Get Messages.
-            let _ = with_mailbox!(k, &t, |mb| push_ops(&mb, &mirror, &st).await);
+        loop {
+            for id in store.accounts_with_ops() {
+                let Some(acc) = ACCOUNTS.with(|a| a.borrow().iter().find(|a| a.id == id).cloned()) else { continue };
+                let Some(st) = SYNC.with(|s| s.borrow().get(&id).cloned()) else { continue };
+                let Ok((k, t)) = token(&acc).await else { continue };
+                let mirror = store.mirror(&id);
+                // Failures stay queued for the next Get Messages.
+                let _ = with_mailbox!(k, &t, |mb| push_ops(&mb, &mirror, &st).await);
+            }
+            // Ops queued during this pass get one more pass.
+            if !PUSH_AGAIN.with(|a| a.replace(false)) {
+                break;
+            }
         }
         PUSHING.with(|p| p.set(false));
     });

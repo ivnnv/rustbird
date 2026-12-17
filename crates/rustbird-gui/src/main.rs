@@ -1950,6 +1950,12 @@ impl RustbirdApp {
                             c.error = err;
                         }
                     }
+                    // Some accounts may have synced before another failed.
+                    #[cfg(target_family = "wasm")]
+                    if !was_sending {
+                        self.refresh_folders();
+                        self.refresh_messages();
+                    }
                 }
                 // Background sync that found new mail: desktop
                 // notification (Thunderbird's biff notification).
@@ -2141,9 +2147,16 @@ impl RustbirdApp {
                     let (tx, rx) = channel::<PendingResult>();
                     let bcc: Vec<String> = msg.bcc.iter().map(|a| a.email.clone()).collect();
                     let email = account.email.clone();
+                    let store = self.store.clone();
+                    let reply_source = self.compose.as_ref().and_then(|c| c.reply_source.clone());
                     wasm_bindgen_futures::spawn_local(async move {
                         let text = match web_mail::send(account, raw, bcc).await {
-                            Ok(()) => format!("OK: Sent from {email}"),
+                            Ok(()) => {
+                                if let Some((folder, id)) = &reply_source {
+                                    let _ = store.add_flags(folder, id, Flags::ANSWERED);
+                                }
+                                format!("OK: Sent from {email}")
+                            }
                             Err(e) => format!("ERR: {e}"),
                         };
                         let _ = tx.send(PendingResult { text, new_mail: Vec::new(), notify: false });
@@ -2394,9 +2407,16 @@ impl RustbirdApp {
     /// Add or update a Gmail API / Microsoft Graph account (no servers: the provider's REST API).
     fn save_rest_account(&mut self, provider: MailProvider, email: String, name: String) {
         // Same local part on another provider (ada@gmail.com, ada@outlook.com): keep both accounts.
+        let taken = |id: &str| self.profile.accounts.iter().any(|a| a.id == id && !a.email.eq_ignore_ascii_case(&email));
         let mut id = email.split('@').next().unwrap_or("account").to_string();
-        if self.profile.accounts.iter().any(|a| a.id == id && !a.email.eq_ignore_ascii_case(&email)) {
-            id = format!("{id}-{}", if matches!(provider, MailProvider::Gmail { .. }) { "gmail" } else { "outlook" });
+        if taken(&id) {
+            let base = format!("{id}-{}", if matches!(provider, MailProvider::Gmail { .. }) { "gmail" } else { "outlook" });
+            id = base.clone();
+            let mut n = 2;
+            while taken(&id) {
+                id = format!("{base}-{n}");
+                n += 1;
+            }
         }
         let acc = Account {
             id,
@@ -2443,7 +2463,10 @@ impl RustbirdApp {
                             app.save_rest_account(provider, email.clone(), name);
                             app.set_status(format!("Signed in as {email}. Press Get Messages to sync."));
                         }
-                        Err(e) => app.account_form.error = format!("Sign-in failed: {e}"),
+                        Err(e) => {
+                            app.account_form.error = format!("Sign-in failed: {e}");
+                            app.set_status("Sign-in failed");
+                        }
                     }
                     cx.notify();
                 });

@@ -43,6 +43,7 @@
     if (hint) q.set('login_hint', hint);
     else q.set('prompt', 'select_account');
     const p = await popup(`${GOOGLE_AUTH}?${q}`, state);
+    if (!p.get('access_token')) throw new Error('the sign-in returned no access token');
     return { token: p.get('access_token'), exp: Date.now() + Number(p.get('expires_in') || 3600) * 1000 };
   }
 
@@ -50,7 +51,7 @@
     const res = await fetch(`${MS_AUTH}/token`, { method: 'POST', body: new URLSearchParams({ client_id: clientId, scope: MS_SCOPE, ...params }) });
     const body = await res.json();
     if (!res.ok) throw new Error(body.error_description || body.error || `HTTP ${res.status}`);
-    return { token: body.access_token, exp: Date.now() + body.expires_in * 1000, refresh: body.refresh_token };
+    return { token: body.access_token, exp: Date.now() + Number(body.expires_in || 3600) * 1000, refresh: body.refresh_token };
   }
 
   async function microsoft(clientId, hint) {
@@ -61,6 +62,7 @@
     if (hint) q.set('login_hint', hint);
     else q.set('prompt', 'select_account');
     const p = await popup(`${MS_AUTH}/authorize?${q}`, state);
+    if (!p.get('code')) throw new Error('the sign-in returned no authorization code');
     return msToken(clientId, { grant_type: 'authorization_code', code: p.get('code'), redirect_uri: REDIRECT, code_verifier: verifier });
   }
 
@@ -85,8 +87,11 @@
       if (!rec) throw new Error('not signed in in this tab');
       if (rec.exp > Date.now() + 60_000) return rec.token;
       if (!rec.refresh) throw new Error('the access token expired');
-      Object.assign(rec, await msToken(clientId, { grant_type: 'refresh_token', refresh_token: rec.refresh }));
-      return rec.token;
+      // One refresh per account; concurrent callers share it.
+      rec.pending ??= msToken(clientId, { grant_type: 'refresh_token', refresh_token: rec.refresh })
+        .then((next) => Object.assign(rec, { token: next.token, exp: next.exp, refresh: next.refresh ?? rec.refresh }))
+        .finally(() => { rec.pending = null; });
+      return (await rec.pending).token;
     },
   };
 })();
